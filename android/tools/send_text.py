@@ -28,11 +28,12 @@ def main() -> None:
     }
     payload = json.dumps(frame, ensure_ascii=False).encode("utf-8")
     with socket.create_connection((host, TRANSFER_PORT), timeout=6) as sock:
-        sock.sendall(struct.pack(">I", len(payload)) + payload)
+        sock.sendall(struct.pack(">I", len(payload) + 1) + bytes([0]) + payload)
         head = sock.recv(4)
         length = struct.unpack(">I", head)[0]
+        sock.recv(1)
         body = b""
-        while len(body) < length:
+        while len(body) < length - 1:
             chunk = sock.recv(length - len(body))
             if not chunk:
                 break

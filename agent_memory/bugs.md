@@ -9,6 +9,8 @@
   2. **Windows 非阻塞 listener 的连接继承非阻塞**：`TcpListener::set_nonblocking(true)` 后 accept 出的 `TcpStream` 仍是非阻塞，`read_exact` 立刻返回 `WSAEWOULDBLOCK(10035)`，被当成错误关闭连接 → 对端手机报 `java.io.EOFException`。修法：accept 后 `stream.set_nonblocking(false)` 再设 `read_timeout`/`write_timeout`。
   3. **组播发现必须逐本地 IPv4 join + 逐接口绑定源地址发送**：只按默认接口会出现「手机收得到、电脑收不到」（本机虚拟网卡多时必现）。
 
+- **热点（手机作为 AP）下组播不回传，必须加广播兜底（2026-12-01 已验证）**：Android SoftAP 通常不把组播回传给 AP 接口，导致手机开热点时手机端扫不到电脑。修法：两端 announce 在组播之外额外发 `255.255.255.255:53320` 受限广播（接收端绑定 `0.0.0.0:53320` 即可收到），热点下双向发现正常。同一 AP 内网实测：QUT-POL 下电脑→手机仅约 2.1 MB/s（ping 平均 96ms），手机热点直连可达电脑→手机 22.5 MB/s、手机→电脑 35.5 MB/s——慢是 AP 客户端间转发/限速，不是软件问题。
+
 - **「符号键快捷键被当成呼出主窗口」已定位并修复（2026-11-21，提交 `f81a99e`，未推送；开发版实测通过、用户已确认）**：把剪贴板快捷键设成 `Ctrl+Win+/` 后按下去会弹出主窗口。根因是同一物理按键在两侧的名字不统一：
   - 存储值来自前端 `KeyboardEvent.key`（符号原样保留 → `CTRL+SUPER+/`），`Shortcut::from_str` 能解析（`/` → `Code::Slash`），所以键**注册成功、回调也会来**；
   - 回调文本来自 `Shortcut::to_string()`（`global-hotkey` 的 `into_string`，顺序 shift/control/alt/super + `Code` 的 Display），符号键输出 DOM code 名 → `control+super+Slash`，`normalize_hotkey` 后是 `CTRL+SUPER+SLASH`，与存储值 `CTRL+SUPER+/` 对不上；

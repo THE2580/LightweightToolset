@@ -616,6 +616,8 @@ public class MainActivity extends Activity {
             socket = new MulticastSocket(DISCOVERY_PORT);
             socket.setTimeToLive(4);
             socket.setSoTimeout(300);
+            // 热点（手机作为 AP）下组播可能不回传，允许用广播兜底。
+            socket.setBroadcast(true);
             InetAddress group = InetAddress.getByName(GROUP);
 
             NetworkInterface iface = pickWifiInterface();
@@ -754,6 +756,13 @@ public class MainActivity extends Activity {
             DatagramPacket packet = new DatagramPacket(payload, payload.length,
                     InetAddress.getByName(GROUP), DISCOVERY_PORT);
             current.send(packet);
+            // 热点场景兜底：同时发受限广播，电脑侧绑定 0.0.0.0 的接收 socket 能收到。
+            try {
+                DatagramPacket broadcast = new DatagramPacket(payload, payload.length,
+                        InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT);
+                current.send(broadcast);
+            } catch (Exception ignored) {
+            }
         } catch (Exception error) {
             lastError = error.toString();
         }

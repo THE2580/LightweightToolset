@@ -558,6 +558,10 @@ fn send_packet(sockets: &[UdpSocket], packet: &Packet) {
     };
     for socket in sockets {
         let _ = socket.send_to(&bytes, (MULTICAST_GROUP, DISCOVERY_PORT));
+        // 手机作为 AP 时组播通常不回传到 AP 接口，再用受限广播兜底一次。
+        if socket.set_broadcast(true).is_ok() {
+            let _ = socket.send_to(&bytes, (Ipv4Addr::BROADCAST, DISCOVERY_PORT));
+        }
     }
 }
 

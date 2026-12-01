@@ -23,8 +23,9 @@ def read_frame(sock: socket.socket) -> dict:
             raise ConnectionError("connection closed")
         head += chunk
     length = struct.unpack(">I", head)[0]
+    sock.recv(1)
     body = b""
-    while len(body) < length:
+    while len(body) < length - 1:
         chunk = sock.recv(length - len(body))
         if not chunk:
             raise ConnectionError("connection closed")
@@ -53,7 +54,7 @@ def main() -> None:
             "size": size,
         }
         payload = json.dumps(offer, ensure_ascii=False).encode("utf-8")
-        sock.sendall(struct.pack(">I", len(payload)) + payload)
+        sock.sendall(struct.pack(">I", len(payload) + 1) + bytes([0]) + payload)
         ack = read_frame(sock)
         print("file_ack", ack)
         if not ack.get("ok"):
@@ -66,7 +67,7 @@ def main() -> None:
                 chunk = file.read(CHUNK)
                 if not chunk:
                     break
-                sock.sendall(chunk)
+                sock.sendall(struct.pack(">I", len(chunk) + 1) + bytes([1]) + chunk)
                 sent += len(chunk)
         elapsed = time.time() - started
         done = read_frame(sock)

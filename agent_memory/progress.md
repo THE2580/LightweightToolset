@@ -13,18 +13,19 @@
 - **临时文件清理**：两端「清理临时文件」，递归删除接收目录下 `.part` 残留并清理空目录；电脑端命令 `lan_share_clean_temp`。
 - **安卓分享入口**：`ACTION_SEND`（text/plain、image/video/audio/application）与 `ACTION_SEND_MULTIPLE`，文本填入输入框、文件进入待发送。
 - **手机后台在线**：`onPause` 不停止发现/传输服务，`onDestroy` 才停止；切后台电脑端仍可见并可继续发送。
+- **热点双向发现（2026-12-01 已验证）**：两端在组播之外额外发 `255.255.255.255:53320` 受限广播，绕开 Android SoftAP 不回传组播的限制；手机开热点时双向都能扫到。
 - **已移除**：传输取消/中断（用户决定不做）；`cancel` 帧、`lan_share_cancel_transfer` 与相关按钮全部撤掉。
 
 ## 待办
 
-1. **移除手机端「单设备自动选中」**：`MainActivity.render()` 里 `if (selectedPeerId == null && peers.size() == 1)` 仍会固定选中唯一在线设备；要求删掉，只保留「绑定设备自动预选」，其余场景手动点选。
-2. **手机开热点时单向发现**（优先级低）：电脑能扫到手机、手机扫不到电脑；Android SoftAP 不回传组播且接口选择可能不对。日常普通 Wi-Fi，暂不处理。
-3. **传输速度偏低且方向不对称**：手机→电脑约 3.9 MB/s，电脑→手机约 7.2 MB/s（校园网跨子网）；待同路由器环境再对比。
-4. **手机接收目录改为系统「下载」**：当前在 `Android/data/com.the.lwt.lanshare/files/Download/lwt-lan-share/`，后续用 MediaStore 写公共 Downloads。
-5. **手机端文件列表路径折叠**：只显示文件名 + 大小。
-6. **电脑端文件列表压缩成一行**。
-7. **后续功能想法（用户认可）**：断点续传/自动重试、接收确认/PIN（绑定设备免 PIN）、剪贴板双向同步、应用层加密、传输历史持久化、收到文件系统通知 + 打开所在目录、接收目录可配置、多设备备注名、Windows 右键「发送到」。
-8. **Windows 拖放（暂缓）**：管理员权限下 UIPI 阻止 Explorer 向主窗口 OLE 拖放；`ChangeWindowMessageFilterEx` 已实测无效。可行方向：① 独立低权限拖放小窗（命名管道转发）；② 工具页 Ctrl+V 粘贴文件（CF_HDROP）；③ 右键「发送到」+ 命名管道单实例转发。
+1. **传输速度偏低（校园网）**：2026-12-01 实测 QUT-POL 下电脑→手机约 2.1 MB/s（ping 平均 96ms、抖动 162ms）；同一 AP 内网 ping 0ms，手机 RSSI -45/866Mbps，瓶颈在 AP 客户端间转发/限速。手机热点直连实测：电脑→手机 22.5 MB/s、手机→电脑 35.5 MB/s，证明软件侧正常。非热点场景变慢属环境因素，暂不再优化。
+2. **手机接收目录改为系统「下载」**：当前在 `Android/data/com.the.lwt.lanshare/files/Download/lwt-lan-share/`，后续用 MediaStore 写公共 Downloads。
+3. **手机端文件列表路径折叠**：只显示文件名 + 大小。
+4. **电脑端文件列表压缩成一行**。
+5. **后续功能想法（用户认可）**：断点续传/自动重试、接收确认/PIN（绑定设备免 PIN）、剪贴板双向同步、应用层加密、传输历史持久化、收到文件系统通知 + 打开所在目录、接收目录可配置、多设备备注名、Windows 右键「发送到」。
+6. **Windows 拖放（暂缓）**：管理员权限下 UIPI 阻止 Explorer 向主窗口 OLE 拖放；`ChangeWindowMessageFilterEx` 已实测无效。可行方向：① 独立低权限拖放小窗（命名管道转发）；② 工具页 Ctrl+V 粘贴文件（CF_HDROP）；③ 右键「发送到」+ 命名管道单实例转发。
+
+已完成：手机端「单设备自动选中」已移除（`MainActivity.render()` 只按绑定设备自动预选）。
 
 ## 已知限制
 
