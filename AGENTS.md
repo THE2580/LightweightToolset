@@ -40,6 +40,17 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
 全仓 `cargo fmt --check` 与严格 clippy 目前有既有告警/格式问题，不作为准入条件；也不要对仓库 Rust 文件直接跑 `rustfmt`（原因见「平台约束与踩坑经验」），按既有行宽手工对齐即可。
 
+## 安卓端工程（局域网互传）
+
+- 目录 `android/`：独立 Gradle 工程（Kotlin DSL、AGP 8.7.3、Gradle 8.13、minSdk 26 / compileSdk 35），与 Windows 端 `src-tauri/src/lan_share.rs` 配套，不放 AndroidX 依赖。
+- 构建：`cd android && ./gradlew assembleDebug` / `./gradlew assembleRelease`。产物在 `app/build/outputs/apk/`；wrapper 的发行版地址已指向腾讯镜像。
+- **日常迭代只跑 `assembleDebug`**：release 会额外跑 `lintVital`、资源优化与 ArtProfile 编译，只在要出包或验证签名时跑。
+- `gradle.properties` 已开配置缓存（`org.gradle.configuration-cache=true`）：首次配置后连续构建约十几秒；改 build 脚本、`gradle.properties` 或 `keystore.properties` 后第一次会重新配置。
+- 本机已把 `android/` 加入 Windows Defender 排除项（实时扫描大量 dex/jar 会明显拖慢）；换机器要重新加。
+- 签名：从**不入库**的 `android/keystore.properties` 读取；文件缺失时 release 自动退回 debug 签名（仍可安装）。`keystore.jks`、`local.properties`、`build/`、`.gradle/` 均已忽略，不要把密钥或本机路径提交。
+- 协议两端必须同步：发现 `UDP 239.255.66.88:53320`（2 秒心跳、7 秒超时），文本 `TCP 53321`（4 字节大端长度 + UTF-8 JSON + 接收方 ack）。改任一端都要同时改另一端，并跑 `cargo test --lib lan_share`。
+- 联调脚本：`android/tools/mock_peer.py`（发现对端模拟）、`android/tools/send_text.py`（文本对端模拟）。
+
 ## 代码风格
 
 - 沟通与文档用中文；代码标识、命令、路径保持仓库既有英文风格。

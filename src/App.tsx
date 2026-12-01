@@ -2448,6 +2448,9 @@ function ToolPage({ appHotkeys, settings, setSnapshot, tool, tools, updateSettin
   if (tool.id === "window_pinner") {
     return <WindowPinnerToolPage appHotkeys={appHotkeys} setAppSnapshot={setSnapshot} tool={tool} tools={tools} />;
   }
+  if (tool.id === "lan_share") {
+    return <LanShareToolPage tool={tool} />;
+  }
 
   return (
     <section className="tool-page">
@@ -2467,6 +2470,504 @@ function ToolPage({ appHotkeys, settings, setSnapshot, tool, tools, updateSettin
 
 
 
+
+type LanShareDevice = {
+  id: string;
+  name: string;
+  os: string;
+  ip: string;
+  port: number;
+  lastSeenMs: number;
+};
+
+type LanTextMessage = {
+  fromId: string;
+  fromName: string;
+  text: string;
+  receivedAtMs: number;
+};
+
+type LanShareSnapshot = {
+  running: boolean;
+  selfId: string;
+  selfName: string;
+  localIps: string[];
+  devices: LanShareDevice[];
+  inbox: LanTextMessage[];
+  transfer: LanTransferState | null;
+  received: LanReceivedFile[];
+  error: string | null;
+};
+
+type LanTransferState = {
+  active: boolean;
+  direction: string;
+  peerName: string;
+  fileName: string;
+  totalBytes: number;
+  doneBytes: number;
+  startedAtMs: number;
+  elapsedMs: number;
+  speedBps: number;
+  filesTotal: number;
+  filesDone: number;
+  currentFile: string;
+  error: string | null;
+};
+
+type LanReceivedFile = {
+  name: string;
+  path: string;
+  size: number;
+  fromName: string;
+  receivedAtMs: number;
+};
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function formatSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) {
+    return "0 MB/s";
+  }
+  return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return "0 秒";
+  }
+  const seconds = ms / 1000;
+  if (seconds < 60) {
+    return `${seconds.toFixed(1)} 秒`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes} 分 ${(seconds - minutes * 60).toFixed(0)} 秒`;
+}
+
+/** 局域网互传 · 最简期：只展示扫描结果，传输能力后续接入。 */
+function LanShareToolPage({ tool }: { tool: Tool }) {
+  const [snapshot, setSnapshot] = useState<LanShareSnapshot | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPaths, setPendingPaths] = useState<string[]>([]);
+  const [boundDeviceId, setBoundDeviceId] = useState<string>(
+    () => window.localStorage.getItem("lwt-lan-share-bound") ?? "",
+  );
+  const transferWasActiveRef = useRef(false);
+
+  useEffect(() => {
+    if (!tool.enabled) {
+      setSnapshot(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await invoke<LanShareSnapshot>("lan_share_snapshot");
+        if (!cancelled) {
+          setSnapshot(next);
+        }
+      } catch (error) {
+        console.warn("lan_share_snapshot failed", error);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tool.enabled]);
+
+  const devices = snapshot?.devices ?? [];
+  const inbox = snapshot?.inbox ?? [];
+  const transfer = snapshot?.transfer ?? null;
+  const received = snapshot?.received ?? [];
+  const selected = devices.find((device) => device.id === selectedId) ?? null;
+
+  // 选中的设备离线后清掉选择，避免对着一个不存在的设备发送。
+  useEffect(() => {
+    if (selectedId && !devices.some((device) => device.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [devices, selectedId]);
+
+  // 绑定设备在线时自动预选，省掉每次手动选设备。
+  useEffect(() => {
+    if (!boundDeviceId) {
+      return;
+    }
+    if (devices.some((device) => device.id === boundDeviceId) && selectedId !== boundDeviceId) {
+      setSelectedId(boundDeviceId);
+    }
+  }, [boundDeviceId, devices, selectedId]);
+
+  // 传输从进行中变为结束时更新提示，避免界面一直停在“开始发送…”。
+  useEffect(() => {
+    if (!transfer) {
+      transferWasActiveRef.current = false;
+      return;
+    }
+    if (transferWasActiveRef.current && !transfer.active) {
+      if (transfer.error) {
+        setNotice(`传输失败：${transfer.error}`);
+      } else {
+        setNotice(
+          `${transfer.direction === "send" ? "已发送" : "已接收"} ${transfer.fileName}（用时 ${formatDuration(transfer.elapsedMs)} · 平均 ${formatSpeed(transfer.speedBps)}）`,
+        );
+      }
+    }
+    transferWasActiveRef.current = transfer.active;
+  }, [transfer]);
+
+  const send = async () => {
+    if (!selected) {
+      setNotice("请先在上方选择一台在线设备");
+      return;
+    }
+    if (!draft.trim()) {
+      setNotice("文本为空");
+      return;
+    }
+    setSending(true);
+    try {
+      await invoke("lan_share_send_text", { deviceId: selected.id, text: draft });
+      setDraft("");
+      setNotice(`已发送给 ${selected.name}`);
+    } catch (error) {
+      setNotice(`发送失败：${String(error)}`);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const addPaths = (paths: string[]) => {
+    if (paths.length === 0) {
+      return;
+    }
+    setPendingPaths((current) => Array.from(new Set([...current, ...paths])));
+    setNotice(`已添加到待发送（${paths.length} 项）`);
+  };
+
+  const chooseFiles = async () => {
+    try {
+      const picked = await open({ multiple: true, title: "选择要发送的文件" });
+      if (!picked) {
+        return;
+      }
+      addPaths(Array.isArray(picked) ? picked : [picked]);
+    } catch (error) {
+      setNotice(`选择文件失败：${String(error)}`);
+    }
+  };
+
+  const chooseFolder = async () => {
+    try {
+      const picked = await open({ directory: true, multiple: false, title: "选择要发送的文件夹" });
+      if (!picked || Array.isArray(picked)) {
+        return;
+      }
+      addPaths([picked]);
+    } catch (error) {
+      setNotice(`选择文件夹失败：${String(error)}`);
+    }
+  };
+
+  const sendPendingFiles = async () => {
+    if (!selected) {
+      setNotice("请先在上方选择一台在线设备");
+      return;
+    }
+    if (pendingPaths.length === 0) {
+      setNotice("请先选择要发送的文件或文件夹");
+      return;
+    }
+    try {
+      await invoke("lan_share_send_files", { deviceId: selected.id, paths: pendingPaths });
+      setNotice(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
+      setPendingPaths([]);
+    } catch (error) {
+      setNotice(`发送文件失败：${String(error)}`);
+    }
+  };
+
+  // 把文件/文件夹拖进工具页即加入待发送列表。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (event.payload.type !== "drop") {
+          return;
+        }
+        addPaths(event.payload.paths);
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // 只在工具页挂载时注册一次；addPaths 内部使用函数式更新，不需要重订阅。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const toggleBind = (deviceId: string) => {
+    if (boundDeviceId === deviceId) {
+      window.localStorage.removeItem("lwt-lan-share-bound");
+      setBoundDeviceId("");
+      setNotice("已取消绑定");
+      return;
+    }
+    window.localStorage.setItem("lwt-lan-share-bound", deviceId);
+    setBoundDeviceId(deviceId);
+    setNotice("已绑定该设备，之后会自动预选");
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice("已复制到剪贴板");
+    } catch {
+      setNotice("复制失败，请手动选中文本");
+    }
+  };
+
+  const clearInbox = async () => {
+    try {
+      await invoke("lan_share_clear_inbox");
+      setNotice("已清空接收箱");
+    } catch (error) {
+      setNotice(`清空失败：${String(error)}`);
+    }
+  };
+
+  return (
+    <section className="tool-page">
+      <h1>{tool.name}</h1>
+      <p>{tool.description}</p>
+      <div className="tool-page-status">
+        <span className={tool.workerRunning ? "state-running" : "state-stopped"}>
+          {tool.workerRunning ? "扫描中" : "未开启（在上方启用后开始扫描）"}
+        </span>
+      </div>
+      {snapshot && snapshot.running ? (
+        <>
+          <p className="lan-share-self">
+            本机：{snapshot.selfName} · {snapshot.localIps.join(" / ")}
+          </p>
+
+          <h2>在线设备（{devices.length}）</h2>
+          {devices.length === 0 ? (
+            <p>暂未发现在线设备。请确认手机端「局域网互传」已打开并停留在前台。</p>
+          ) : (
+            <ul className="lan-share-devices" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {devices.map((device) => (
+                <li key={device.id} style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                  <button
+                    className={device.id === selectedId ? "lan-share-device is-selected" : "lan-share-device"}
+                    onClick={() => {
+                      setSelectedId(device.id);
+                      setNotice(null);
+                    }}
+                    style={{
+                      alignItems: "flex-start",
+                      background: device.id === selectedId ? "rgba(48, 180, 255, 0.12)" : "transparent",
+                      border: device.id === selectedId ? "1px solid #30b4ff" : "1px solid #d8d8d8",
+                      borderRadius: 6,
+                      cursor: "pointer",
+                      display: "flex",
+                      flex: 1,
+                      flexDirection: "column",
+                      gap: 2,
+                      padding: "8px 10px",
+                      textAlign: "left",
+                    }}
+                    type="button"
+                  >
+                    <strong>
+                      {device.name}
+                      {boundDeviceId === device.id ? " ★" : ""}
+                    </strong>
+                    <span>{device.os} · {device.ip}</span>
+                  </button>
+                  <button
+                    onClick={() => toggleBind(device.id)}
+                    style={{ borderRadius: 6, padding: "0 10px" }}
+                    type="button"
+                  >
+                    {boundDeviceId === device.id ? "取消绑定" : "绑定"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
+            <textarea
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              placeholder={selected ? `发送给 ${selected.name}…` : "先在上方选择一台设备，再输入要发送的文本"}
+              rows={3}
+              value={draft}
+            />
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12 }}>
+              <button disabled={sending || !selected || !draft.trim()} onClick={() => void send()} type="button">
+                {sending ? "发送中…" : "发送文本"}
+              </button>
+              <button onClick={() => void chooseFiles()} type="button">
+                选择文件…
+              </button>
+              <button onClick={() => void chooseFolder()} type="button">
+                选择文件夹…
+              </button>
+              <button
+                disabled={!selected || pendingPaths.length === 0}
+                onClick={() => void sendPendingFiles()}
+                type="button"
+              >
+                发送文件（{pendingPaths.length}）
+              </button>
+              {notice ? <span className="lan-share-notice">{notice}</span> : null}
+            </div>
+            {pendingPaths.length > 0 ? (
+              <div style={{ color: "#666", fontSize: 12, marginTop: 6 }}>
+                待发送 {pendingPaths.length} 项：
+                {pendingPaths
+                  .slice(0, 3)
+                  .map((path) => path.split(/[\\/]/).pop())
+                  .join("、")}
+                {pendingPaths.length > 3 ? " …" : ""}
+                <button onClick={() => setPendingPaths([])} style={{ marginLeft: 8 }} type="button">
+                  清空
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {transfer ? (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ color: "#666", fontSize: 12, marginBottom: 4 }}>
+                {transfer.active
+                  ? `${transfer.direction === "send" ? "发送" : "接收"}中：${transfer.currentFile || transfer.fileName}${
+                      transfer.filesTotal > 1
+                        ? `（第 ${Math.min(transfer.filesDone + 1, transfer.filesTotal)}/${transfer.filesTotal} 个）`
+                        : ""
+                    }`
+                  : transfer.error
+                    ? `上次传输失败：${transfer.error}`
+                    : `上次传输：${transfer.fileName}`}
+              </div>
+              <progress
+                max={Math.max(transfer.totalBytes, 1)}
+                style={{
+                  accentColor: transfer.error ? "#d33" : transfer.active ? "#30b4ff" : "#16a34a",
+                  width: "100%",
+                }}
+                value={transfer.doneBytes}
+              />
+              <div
+                style={{
+                  color: transfer.error ? "#d33" : transfer.active ? "#888" : "#16a34a",
+                  fontSize: 12,
+                  marginTop: 4,
+                }}
+              >
+                {transfer.active
+                  ? `${formatBytes(transfer.doneBytes)} / ${formatBytes(transfer.totalBytes)} · ${formatSpeed(transfer.speedBps)} · 已用 ${formatDuration(transfer.elapsedMs)}`
+                  : transfer.error
+                    ? `${formatBytes(transfer.doneBytes)} / ${formatBytes(transfer.totalBytes)} · 传输失败`
+                    : `✓ 已完成 · ${formatBytes(transfer.totalBytes)} · 用时 ${formatDuration(transfer.elapsedMs)} · 平均 ${formatSpeed(transfer.speedBps)}`}
+              </div>
+            </div>
+          ) : null}
+
+          <div style={{ alignItems: "center", display: "flex", gap: 12, marginTop: 18 }}>
+            <h2 style={{ margin: 0 }}>收到的文本（{inbox.length}）</h2>
+            {inbox.length > 0 ? (
+              <button onClick={() => void clearInbox()} type="button">清空</button>
+            ) : null}
+          </div>
+          {inbox.length === 0 ? (
+            <p>暂无。手机端发送的文本会出现在这里。</p>
+          ) : (
+            <ul className="lan-share-inbox" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {inbox
+                .slice()
+                .reverse()
+                .map((message) => (
+                  <li
+                    key={`${message.receivedAtMs}-${message.fromId}`}
+                    style={{ borderBottom: "1px solid #e6e6e6", padding: "8px 0" }}
+                  >
+                    <div style={{ color: "#888", fontSize: 12, marginBottom: 4 }}>
+                      {message.fromName || "未知设备"} ·{" "}
+                      {new Date(message.receivedAtMs).toLocaleTimeString()}
+                    </div>
+                    <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message.text}</pre>
+                    <button onClick={() => void copyText(message.text)} style={{ marginTop: 6 }} type="button">
+                      复制
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          )}
+
+          <div style={{ marginTop: 18 }}>
+            <h2 style={{ margin: "0 0 8px" }}>收到的文件（{received.length}）</h2>
+            {received.length === 0 ? (
+              <p>暂无。手机端发送的文件会出现在这里。</p>
+            ) : (
+              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {received
+                  .slice()
+                  .reverse()
+                  .map((file) => (
+                    <li
+                      key={`${file.receivedAtMs}-${file.name}`}
+                      style={{ borderBottom: "1px solid #e6e6e6", padding: "8px 0" }}
+                    >
+                      <div style={{ fontWeight: 600 }}>{file.name}</div>
+                      <div style={{ color: "#888", fontSize: 12, marginTop: 2 }}>
+                        {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
+                        {new Date(file.receivedAtMs).toLocaleTimeString()}
+                      </div>
+                      <div style={{ color: "#666", fontSize: 12, marginTop: 2, wordBreak: "break-all" }}>
+                        {file.path}
+                      </div>
+                      <button onClick={() => void copyText(file.path)} style={{ marginTop: 6 }} type="button">
+                        复制路径
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </div>
+
+          {snapshot.error ? <p className="lan-share-error">错误：{snapshot.error}</p> : null}
+        </>
+      ) : null}
+    </section>
+  );
+}
 
 type ScreenshotDefaults = {
   saveDir: string;

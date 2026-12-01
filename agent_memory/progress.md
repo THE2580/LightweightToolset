@@ -1,3 +1,35 @@
+# 进行中：局域网互传（2026-11-30，扫描 + 文本双向已验证）
+
+- **阶段口径（2026-12-01 用户定）：当前只做功能性开发，UI 不投入**——布局/样式保持最简可用，不做美化、动效、响应式或视觉细节；功能与协议优先。
+
+- 需求：Windows 与 vivo 安卓局域网互传；双方软件打开时同网互相发现；安卓端**自研 App**（不做 LocalSend 兼容），双向。
+- 已完成并真机验证：
+  - **设备发现**：UDP 组播 `239.255.66.88:53320`，JSON（`app=lwt-lan`、`proto=1`、`type=announce|bye`、`id/name/os/port`），2 秒心跳、7 秒超时移除。
+  - **文本双向**：TCP `53321` + 4 字节大端长度前缀 + UTF-8 JSON 帧（`type=text`，接收方回 `ack`，失败带回 error）。电脑端收件箱最多 100 条，手机端同样限制；两端都能复制。
+  - Windows：`src-tauri/src/lan_share.rs`（逐本地 IPv4 入组播、逐接口绑定源地址发送、**逐本地 IP 绑定源地址再连接**）；命令 `lan_share_snapshot` / `lan_share_send_text` / `lan_share_clear_inbox`；`App.tsx` 的 `LanShareToolPage`（设备选择、发送框、收件箱）。
+  - 安卓：`android/` 手工构建（aapt2 + javac + d8 + apksigner），`MainActivity` 发现 + 收发 + 复制，单设备自动选中。
+  - **多文件/文件夹（2026-12-01）**：协议新增 `batch`（文件清单）→ `batch_ack` → 逐文件 `file`/`file_ack`/字节流/`file_done`；两端都按相对路径保留目录结构，单文件是批次特例。Windows 端 `lan_share_send_files` 支持多选文件与文件夹递归展开；安卓端支持多选与分享进来的多个 Uri。
+  - **Windows 拖放（2026-12-01）**：工具页监听 `onDragDropEvent`，拖入文件/文件夹即加入待发送列表。
+  - **安卓分享入口（2026-12-01）**：`ACTION_SEND`（text/plain、image/video/audio/application）与 `ACTION_SEND_MULTIPLE`，文本填入输入框、文件进入待发送。
+  - **手机端后台在线（2026-12-01）**：`onPause` 不再停止发现/传输服务，改为 `onDestroy` 才停止；切到后台电脑端仍能看到手机并可继续发送。
+  - **Windows 拖放（2026-12-01，未通过）**：主窗口创建后调用 `ChangeWindowMessageFilterEx` 放行 WM_COPYGLOBALDATA/WM_COPYDATA/WM_DROPFILES，实测仍被拒绝（WebView2 拖放走 OLE，不受消息过滤影响）。用户决定先不做，见待办。
+  - 验证：手机发 `123456` / `测试1` / `测试2` → 电脑 ack ok；电脑发长中文 → 手机收件箱正常显示。
+- **两个必须记住的坑**（已记入 `bugs.md`）：
+  1. 本机 Clash TUN 会劫持到局域网 IP 的 TCP 出站（不绑定源地址时连接被立即关闭）→ 逐本地 IP 绑定源地址再 connect。
+  2. Windows 上非阻塞 `TcpListener` accept 出的连接**继承非阻塞**，读会立刻 `WSAEWOULDBLOCK(10035)` 并关闭连接，表现为对端 EOF → accept 后 `set_nonblocking(false)` 再设读超时。
+- 下一步：文件传输 → 安卓 `ACTION_SEND`（先只挂 `text/plain`）→ Windows 拖放/发送到。
+- 后续项（用户 2026-12-01 提出，暂不实现，攒一起做）：
+  1. **移除手机端「单设备自动选中」**：`MainActivity.render()` 里 `if (selectedPeerId == null && peers.size() == 1)` 仍会把唯一在线设备固定选中；要求删掉，只保留「绑定设备自动预选」，其余场景必须手动点选设备。
+  2. **传输速度与耗时**：两端（Windows + 安卓）在传输过程中显示实时速度（MB/s），完成后显示本次耗时与平均速度。需要记录开始时间与已传字节数，并在 snapshot / UI 里输出。
+  3. **手机开热点时单向发现**（2026-11-30 定，优先级低）：电脑能扫到手机、手机扫不到电脑。原因是 Android SoftAP 不把组播回传给本机 App（`MulticastLock` 只对 STA 生效），且热点场景下安卓端接口选择可能不对。日常基本都是普通 Wi-Fi，暂不处理；将来方向是识别热点接口 + 单播兜底/手动 IP。
+  4. **传输速度偏低且方向不对称**（2026-12-01 实测）：手机→电脑约 3.9 MB/s（100.9MB/25.8s），电脑→手机约 7.2 MB/s（97.8MB/13.5s）。校园网跨子网 + AP 回程共享导致；待同路由器环境再对比，必要时排查窗口大小/缓冲策略。
+  5. **手机接收目录改为系统「下载」**：当前落在 `Android/data/com.the.lwt.lanshare/files/Download/lwt-lan-share/`，普通文件管理器不易进入；后续用 MediaStore 写入公共 Downloads 目录。
+  6. **手机端文件列表路径折叠**：完整绝对路径占三行，可改为只显示文件名 + 大小，路径折叠或长按查看。
+  7. **电脑端文件列表压缩成一行**：文件名/大小/时间/路径目前多行，可压成一行并在需要时展开。
+  8. **后续功能想法（2026-12-01 用户认可，记待办）**：断点续传/自动重试、接收确认/PIN（绑定设备免 PIN）、剪贴板双向同步、应用层加密、传输历史持久化、收到文件系统通知 + 打开所在目录、接收目录可配置、多设备备注名、Windows 右键「发送到」。
+  9. **Windows 拖放（2026-12-01 暂缓）**：管理员权限下 UIPI 阻止 Explorer 向主窗口 OLE 拖放；已验证 `ChangeWindowMessageFilterEx` 放行消息无效。可行方向：① 独立低权限拖放小窗（命名管道转发路径）；② 工具页 Ctrl+V 粘贴文件（读剪贴板 CF_HDROP）；③ 右键「发送到」+ 命名管道单实例转发。
+- 安卓工程已正式化（2026-11-30）：`android/` 改为标准 Gradle 工程（Kotlin DSL、AGP 8.7.3、Gradle 8.13、wrapper + 腾讯镜像、minSdk 26 / compileSdk 35），`assembleDebug` / `assembleRelease` 均成功；release 用 `keystore.properties` 签名（缺失退回 debug 签名），密钥与本机路径均不入库；手工 `build-apk.sh` 已删除。release 包已装到真机，扫描正常。
+
 # 当前阶段：`v0.8.4` 已发布（2026-11-27）
 
 - 发布提交 `5c3986d`，tag `v0.8.4` 已推；安装包 `LightweightToolset_0.8.4_x64-setup.exe`（33,984,141 字节），SHA-256 `3e1968f7d92c74aca80cb587ee2daaa1955aa67070f8dc6d11d03af23e5b9762`，Release https://github.com/THE2580/LightweightToolset/releases/tag/v0.8.4 ；仓库 About 已更新。

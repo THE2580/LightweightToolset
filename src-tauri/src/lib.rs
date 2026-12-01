@@ -4,6 +4,7 @@ mod clipboard;
 mod hotkey_listener;
 mod input_monitor;
 mod key_usage;
+mod lan_share;
 mod native_tip;
 mod screenshot;
 mod settings;
@@ -475,6 +476,36 @@ fn normalize_debug_log_level(level: String) -> &'static str {
         "window" => "window",
         _ => "frontend",
     }
+}
+
+/// 局域网互传：设备扫描快照（工具停用时返回 running=false 的空快照）。
+#[tauri::command]
+fn lan_share_snapshot() -> lan_share::LanShareSnapshot {
+    lan_share::snapshot()
+}
+
+/// 局域网互传：向已发现设备发送一段纯文本。
+#[tauri::command]
+fn lan_share_send_text(device_id: String, text: String) -> Result<(), String> {
+    lan_share::send_text(&device_id, &text)
+}
+
+/// 局域网互传：向已发现设备发送一个文件（进度走 snapshot）。
+#[tauri::command]
+fn lan_share_send_file(device_id: String, path: String) -> Result<(), String> {
+    lan_share::send_file(&device_id, &path)
+}
+
+/// 局域网互传：向已发现设备发送一批文件/文件夹（进度走 snapshot）。
+#[tauri::command]
+fn lan_share_send_files(device_id: String, paths: Vec<String>) -> Result<(), String> {
+    lan_share::send_files(&device_id, &paths)
+}
+
+/// 局域网互传：清空接收箱。
+#[tauri::command]
+fn lan_share_clear_inbox() {
+    lan_share::clear_inbox();
 }
 
 #[tauri::command]
@@ -1515,6 +1546,25 @@ static MAIN_HIDE_GENERATION: std::sync::atomic::AtomicU64 =
 /// 按需创建主窗口（托盘工具口径：不在使用时主窗口与它的 WebView2 不该存在）。
 ///
 /// 建窗前必须 `window_service::begin_window_build()` 占位，避免与其它建窗任务嵌套执行。
+/// 以管理员运行时，Windows 的 UIPI 会拒绝普通权限 Explorer 向窗口拖放。
+/// 放行 WM_COPYGLOBALDATA / WM_COPYDATA / WM_DROPFILES 后，部分拖放路径可以恢复。
+fn allow_lower_integrity_drop(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let raw = hwnd.0 as *mut core::ffi::c_void;
+            unsafe {
+                for message in [0x0049u32, 0x004Au32, 0x0233u32] {
+                    ChangeWindowMessageFilterEx(raw, message, MSGFLT_ALLOW, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+}
+
 fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window("main") {
         return Some(window);
@@ -1538,6 +1588,7 @@ fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     match built {
         Ok(window) => {
             let _ = window.set_always_on_top(settings.main_window_always_on_top);
+            allow_lower_integrity_drop(&window);
             if let Some(state) = app.try_state::<AppState>() {
                 push_debug_log(&state, "window", "main_window.created_on_demand");
             }
@@ -2106,6 +2157,11 @@ pub fn run() {
             push_frontend_debug_log,
             frontend_error_log,
             set_tool_enabled,
+            lan_share_snapshot,
+            lan_share_send_text,
+            lan_share_send_file,
+            lan_share_send_files,
+            lan_share_clear_inbox,
             set_tool_hotkey,
             clear_tool_hotkey,
             set_tool_hotkey_kind,

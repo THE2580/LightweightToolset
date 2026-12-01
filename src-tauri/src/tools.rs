@@ -5,8 +5,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::{
-    app_usage, clipboard, hotkey_listener, key_usage, push_debug_log, screenshot, settings::AppSettings,
-    shortcut_tip, timer, window_pinner, window_service, AppState,
+    app_usage, clipboard, hotkey_listener, key_usage, lan_share, push_debug_log, screenshot,
+    settings::AppSettings, shortcut_tip, timer, window_pinner, window_service, AppState,
 };
 
 /// 快捷键触发类型：`RegisterHotKey` 独占的全局热键。
@@ -78,7 +78,7 @@ const APP_HOTKEYS: [AppHotkeyDefinition; 6] = [
     },
 ];
 
-const TOOLS: [ToolDefinition; 7] = [
+const TOOLS: [ToolDefinition; 8] = [
     ToolDefinition {
         id: "screenshot",
         name: "截图",
@@ -115,6 +115,14 @@ const TOOLS: [ToolDefinition; 7] = [
         id: "timer",
         name: "计时器",
         description: "正计时、倒计时与提醒管理",
+        default_hotkey: None,
+        default_enabled: false,
+        implemented: true,
+    },
+    ToolDefinition {
+        id: "lan_share",
+        name: "局域网互传",
+        description: "同一局域网内与手机互传文本与文件（当前阶段：设备扫描）",
         default_hotkey: None,
         default_enabled: false,
         implemented: true,
@@ -800,6 +808,9 @@ impl ToolRegistry {
         if tool.id == "timer" {
             timer::start()?;
         }
+        if tool.id == "lan_share" {
+            lan_share::start(app)?;
+        }
         if tool.id == "shortcut_tip" {
             shortcut_tip::start()?;
         }
@@ -850,6 +861,9 @@ impl ToolRegistry {
                 tool.id,
                 format!("timer.lifecycle.stop_paused_running count={paused_count}"),
             );
+        }
+        if tool.id == "lan_share" {
+            lan_share::stop();
         }
         if tool.id == "window_pinner" {
             window_pinner::unpin_all();

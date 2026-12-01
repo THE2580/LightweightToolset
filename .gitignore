@@ -25,3 +25,11 @@ dist-ssr
 *.sw?
 /src-tauri/target/
 
+# Android 构建产物与本地配置（均不入库）
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/keystore.properties
+/android/keystore.jks
+

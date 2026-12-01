@@ -1,5 +1,12 @@
 # 活跃风险与约束
 
+- **安卓端主题必须用 NoActionBar（2026-12-01 修复）**：`Theme.Material.Light` 自带 ActionBar 并占据屏幕顶部约 336px，会把布局最上面的标题与状态行完全盖住（用户报「设备上方一行字看不见」）。固定口径：`android/app/src/main/AndroidManifest.xml` 用 `@android:style/Theme.Material.Light.NoActionBar`，并在 `MainActivity.buildUi()` 里给根 `ScrollView` 调 `setFitsSystemWindows(true)` 留出状态栏高度；不要改回带 ActionBar 的主题。
+
+- **局域网互传的三个网络坑（2026-11-30，均已修复并真机验证，改 `lan_share` 前务必先读）**：
+  1. **Clash/TUN 劫持局域网 TCP 出站**：开代理时到手机 IP 的 TCP 连接会被虚拟网卡接管并立刻关闭（不绑定源地址时）；此时 ping 与 UDP 组播都正常，最容易误判成防火墙问题。修法：`connect_with_local_source` 逐本地 IPv4 绑定源地址再 connect，私网地址优先。
+  2. **Windows 非阻塞 listener 的连接继承非阻塞**：`TcpListener::set_nonblocking(true)` 后 accept 出的 `TcpStream` 仍是非阻塞，`read_exact` 立刻返回 `WSAEWOULDBLOCK(10035)`，被当成错误关闭连接 → 对端手机报 `java.io.EOFException`。修法：accept 后 `stream.set_nonblocking(false)` 再设 `read_timeout`/`write_timeout`。
+  3. **组播发现必须逐本地 IPv4 join + 逐接口绑定源地址发送**：只按默认接口会出现「手机收得到、电脑收不到」（本机虚拟网卡多时必现）。
+
 - **「符号键快捷键被当成呼出主窗口」已定位并修复（2026-11-21，提交 `f81a99e`，未推送；开发版实测通过、用户已确认）**：把剪贴板快捷键设成 `Ctrl+Win+/` 后按下去会弹出主窗口。根因是同一物理按键在两侧的名字不统一：
   - 存储值来自前端 `KeyboardEvent.key`（符号原样保留 → `CTRL+SUPER+/`），`Shortcut::from_str` 能解析（`/` → `Code::Slash`），所以键**注册成功、回调也会来**；
   - 回调文本来自 `Shortcut::to_string()`（`global-hotkey` 的 `into_string`，顺序 shift/control/alt/super + `Code` 的 Display），符号键输出 DOM code 名 → `control+super+Slash`，`normalize_hotkey` 后是 `CTRL+SUPER+SLASH`，与存储值 `CTRL+SUPER+/` 对不上；
