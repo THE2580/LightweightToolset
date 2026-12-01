@@ -2496,6 +2496,8 @@ type LanShareSnapshot = {
   inbox: LanTextMessage[];
   transfer: LanTransferState | null;
   received: LanReceivedFile[];
+  boundDeviceId: string | null;
+  clipboardSync: boolean;
   error: string | null;
 };
 
@@ -2564,9 +2566,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
-  const [boundDeviceId, setBoundDeviceId] = useState<string>(
-    () => window.localStorage.getItem("lwt-lan-share-bound") ?? "",
-  );
+  const [boundDeviceId, setBoundDeviceId] = useState<string>("");
   const transferWasActiveRef = useRef(false);
 
   useEffect(() => {
@@ -2605,6 +2605,11 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       setSelectedId(null);
     }
   }, [devices, selectedId]);
+
+  // 绑定状态以后端为准（持久化在应用数据目录），快照回来后同步到本地状态。
+  useEffect(() => {
+    setBoundDeviceId(snapshot?.boundDeviceId ?? "");
+  }, [snapshot?.boundDeviceId]);
 
   // 绑定设备在线时自动预选，省掉每次手动选设备。
   useEffect(() => {
@@ -2731,16 +2736,33 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleBind = (deviceId: string) => {
-    if (boundDeviceId === deviceId) {
-      window.localStorage.removeItem("lwt-lan-share-bound");
-      setBoundDeviceId("");
-      setNotice("已取消绑定");
-      return;
+  const toggleBind = async (deviceId: string) => {
+    const next = boundDeviceId === deviceId ? null : deviceId;
+    try {
+      await invoke("lan_share_set_bound_device", { deviceId: next });
+      setBoundDeviceId(next ?? "");
+      setNotice(next ? "已绑定该设备，之后会自动预选" : "已取消绑定");
+    } catch (error) {
+      setNotice(`绑定失败：${String(error)}`);
     }
-    window.localStorage.setItem("lwt-lan-share-bound", deviceId);
-    setBoundDeviceId(deviceId);
-    setNotice("已绑定该设备，之后会自动预选");
+  };
+
+  const toggleClipboardSync = async (enabled: boolean) => {
+    try {
+      await invoke("lan_share_set_clipboard_sync", { enabled });
+      setNotice(enabled ? "剪贴板自动同步已开启（仅绑定设备）" : "剪贴板自动同步已关闭");
+    } catch (error) {
+      setNotice(`设置失败：${String(error)}`);
+    }
+  };
+
+  const cleanTempFiles = async () => {
+    try {
+      const removed = await invoke<number>("lan_share_clean_temp");
+      setNotice(`已清理 ${removed} 个临时文件`);
+    } catch (error) {
+      setNotice(`清理失败：${String(error)}`);
+    }
   };
 
   const copyText = async (text: string) => {
@@ -2811,7 +2833,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
                     <span>{device.os} · {device.ip}</span>
                   </button>
                   <button
-                    onClick={() => toggleBind(device.id)}
+                    onClick={() => void toggleBind(device.id)}
                     style={{ borderRadius: 6, padding: "0 10px" }}
                     type="button"
                   >
@@ -2821,6 +2843,17 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
               ))}
             </ul>
           )}
+
+          <label style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              checked={snapshot.clipboardSync}
+              onChange={(event) => void toggleClipboardSync(event.currentTarget.checked)}
+              type="checkbox"
+            />
+            <span style={{ color: "#666", fontSize: 12 }}>
+              自动同步剪贴板（仅对绑定设备，手机需在前台）
+            </span>
+          </label>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <textarea
@@ -2845,6 +2878,9 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
                 type="button"
               >
                 发送文件（{pendingPaths.length}）
+              </button>
+              <button onClick={() => void cleanTempFiles()} type="button">
+                清理临时文件
               </button>
               {notice ? <span className="lan-share-notice">{notice}</span> : null}
             </div>

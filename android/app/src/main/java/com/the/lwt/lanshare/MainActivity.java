@@ -49,6 +49,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -103,6 +104,14 @@ public class MainActivity extends Activity {
     private final List<Uri> pendingUris = new ArrayList<>();
     private final List<Long> pendingSizes = new ArrayList<>();
     private String boundPeerId;
+
+    private boolean resumed;
+    private ClipboardManager clipboardManager;
+    private ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
+    private String lastClipboardText = "";
+    private String skipClipboardText;
+    private String pendingClipboardText;
+    private Button cleanTempButton;
 
     private MulticastSocket socket;
     private WifiManager.MulticastLock multicastLock;
@@ -227,20 +236,125 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         startDiscovery();
+        if (pendingClipboardText != null) {
+            if (applyClipboardText(pendingClipboardText)) {
+                pendingClipboardText = null;
+            }
+        }
+        startClipboardSync();
     }
 
     @Override
     protected void onPause() {
         // 进入后台时保持发现与传输服务，让电脑端仍能看到本机并继续发送。
         // 真正退出（onDestroy）时才停止。
+        resumed = false;
+        stopClipboardSync();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        stopClipboardSync();
         stopDiscovery();
         super.onDestroy();
+    }
+
+    // ---- 剪贴板同步（仅绑定设备；Android 后台不能读剪贴板，所以只在前台监听） ----
+
+    private void startClipboardSync() {
+        if (clipboardManager == null) {
+            clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        }
+        if (clipboardManager == null || clipboardListener != null || boundPeerId == null) {
+            return;
+        }
+        clipboardListener = () -> {
+            if (boundPeerId == null) {
+                return;
+            }
+            ClipData clip = clipboardManager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return;
+            }
+            CharSequence value = clip.getItemAt(0).coerceToText(this);
+            if (value == null) {
+                return;
+            }
+            String text = value.toString();
+            if (text.trim().isEmpty() || text.length() > 64 * 1024) {
+                return;
+            }
+            if (text.equals(skipClipboardText)) {
+                skipClipboardText = null;
+                return;
+            }
+            if (text.equals(lastClipboardText)) {
+                return;
+            }
+            lastClipboardText = text;
+            sendClipboardText(text);
+        };
+        clipboardManager.addPrimaryClipChangedListener(clipboardListener);
+    }
+
+    private void stopClipboardSync() {
+        if (clipboardManager != null && clipboardListener != null) {
+            clipboardManager.removePrimaryClipChangedListener(clipboardListener);
+        }
+        clipboardListener = null;
+    }
+
+    private boolean applyClipboardText(String text) {
+        try {
+            skipClipboardText = text;
+            ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            manager.setPrimaryClip(ClipData.newPlainText("lwt-lan", text));
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private void sendClipboardText(String text) {
+        String bound = boundPeerId;
+        if (bound == null) {
+            return;
+        }
+        Peer peer;
+        synchronized (peers) {
+            peer = peers.get(bound);
+        }
+        if (peer == null) {
+            return;
+        }
+        final Peer target = peer;
+        new Thread(() -> {
+            try {
+                Socket socket = new Socket();
+                socket.connect(new InetSocketAddress(target.ip, TRANSFER_PORT), 4000);
+                socket.setSoTimeout(4000);
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                JSONObject frame = new JSONObject();
+                frame.put("app", APP_TAG);
+                frame.put("proto", PROTO);
+                frame.put("type", "text");
+                frame.put("from", selfId);
+                frame.put("fromName", selfName);
+                frame.put("text", text);
+                frame.put("source", "clipboard");
+                writeJsonFrame(out, frame);
+                readJsonFrame(in);
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }, "lwt-lan-clipboard").start();
     }
 
     // ---- UI ----
@@ -302,6 +416,11 @@ public class MainActivity extends Activity {
         sendFileButton.setText("发送文件");
         sendFileButton.setOnClickListener(v -> sendFileNow());
         column.addView(sendFileButton);
+
+        cleanTempButton = new Button(this);
+        cleanTempButton.setText("清理临时文件");
+        cleanTempButton.setOnClickListener(v -> cleanTempFiles());
+        column.addView(cleanTempButton);
 
         bindButton = new Button(this);
         bindButton.setText("绑定选中设备");
@@ -722,14 +841,7 @@ public class MainActivity extends Activity {
             DataInputStream in = new DataInputStream(client.getInputStream());
             DataOutputStream out = new DataOutputStream(client.getOutputStream());
 
-            int length = in.readInt();
-            if (length <= 0 || length > MAX_FRAME_BYTES) {
-                writeAck(out, false, "报文长度非法");
-                return;
-            }
-            byte[] payload = new byte[length];
-            in.readFully(payload);
-            JSONObject json = new JSONObject(new String(payload, StandardCharsets.UTF_8));
+            JSONObject json = readJsonFrame(in);
 
             if (!APP_TAG.equals(json.optString("app")) || json.optInt("proto") != PROTO) {
                 writeAck(out, false, "未知报文");
@@ -742,6 +854,15 @@ public class MainActivity extends Activity {
             String type = json.optString("type");
             if ("text".equals(type)) {
                 String text = json.optString("text");
+                if ("clipboard".equals(json.optString("source"))) {
+                    // Android 10+ 后台也能写剪贴板；写失败再暂存、回前台重试。
+                    if (!applyClipboardText(text)) {
+                        pendingClipboardText = text;
+                    }
+                    writeAck(out, true, "");
+                    refreshUi();
+                    return;
+                }
                 if (text.trim().isEmpty()) {
                     writeAck(out, false, "文本为空");
                     return;
@@ -784,25 +905,17 @@ public class MainActivity extends Activity {
         client.setSoTimeout(60000);
 
         File dir = receivedDir();
-        File target = uniqueFile(dir, name);
-        File temp = new File(dir, target.getName() + ".part");
+        File categoryDir = new File(dir, categoryDir(name));
+        if (!categoryDir.exists()) {
+            categoryDir.mkdirs();
+        }
+        File target = uniqueFile(categoryDir, name);
+        File temp = new File(categoryDir, target.getName() + ".part");
         long startedAt = System.currentTimeMillis();
         long done = 0;
         String failure = null;
         try (FileOutputStream fos = new FileOutputStream(temp)) {
-            byte[] buffer = new byte[FILE_CHUNK];
-            long remaining = size;
-            while (remaining > 0) {
-                int want = (int) Math.min(buffer.length, remaining);
-                int read = in.read(buffer, 0, want);
-                if (read < 0) {
-                    throw new IOException("连接中断");
-                }
-                fos.write(buffer, 0, read);
-                remaining -= read;
-                done += read;
-                updateProgress("recv", name, size, done, startedAt);
-            }
+            done = receiveStream(in, fos, size, 0, startedAt, name, size);
             fos.flush();
         } catch (Exception error) {
             failure = error.toString();
@@ -813,7 +926,7 @@ public class MainActivity extends Activity {
         if (failure != null) {
             temp.delete();
             writeFileAck(out, "file_done", name, 0, false, failure);
-            finishProgress("recv", name, size, false, failure, startedAt);
+            finishProgress("recv", name, size, done, false, failure, startedAt);
             return;
         }
         synchronized (receivedFiles) {
@@ -824,7 +937,7 @@ public class MainActivity extends Activity {
             }
         }
         writeFileAck(out, "file_done", name, size, true, "");
-        finishProgress("recv", name, size, true, null, startedAt);
+        finishProgress("recv", name, size, done, true, null, startedAt);
         refreshUi();
     }
 
@@ -849,52 +962,51 @@ public class MainActivity extends Activity {
         String fromName = batch.optString("fromName", "未知设备");
         File dir = receivedDir();
         long doneTotal = 0;
-        for (int index = 0; index < files.length(); index++) {
-            JSONObject expected = files.getJSONObject(index);
-            JSONObject fileFrame = readJsonFrame(in);
-            if (!"file".equals(fileFrame.optString("type"))) {
-                throw new IOException("批次内报文非法");
-            }
-            String rel = fileFrame.optString("relPath", expected.optString("relPath", "file.bin"));
-            long size = expected.optLong("size", 0);
-            String displayName = sanitizeFileName(rel);
-            writeJsonFrame(out, fileAckJson("file_ack", displayName, size, true, ""));
+        try {
+            for (int index = 0; index < files.length(); index++) {
+                JSONObject expected = files.getJSONObject(index);
+                JSONObject fileFrame = readJsonFrame(in);
+                if (!"file".equals(fileFrame.optString("type"))) {
+                    throw new IOException("批次内报文非法");
+                }
+                String rel = fileFrame.optString("relPath", expected.optString("relPath", "file.bin"));
+                long size = expected.optLong("size", 0);
+                String displayName = sanitizeFileName(rel);
+                writeJsonFrame(out, fileAckJson("file_ack", displayName, size, true, ""));
 
-            File target = uniqueRelative(dir, sanitizeRelative(rel));
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            File temp = new File(target.getAbsolutePath() + ".part");
-            try (FileOutputStream fos = new FileOutputStream(temp)) {
-                byte[] buffer = new byte[FILE_CHUNK];
-                long remaining = size;
-                while (remaining > 0) {
-                    int want = (int) Math.min(buffer.length, remaining);
-                    int read = in.read(buffer, 0, want);
-                    if (read < 0) {
-                        throw new IOException("连接中断");
+                boolean folderTransfer = rel.contains("/") || rel.contains("\\");
+                File base = folderTransfer ? new File(dir, "文件夹") : new File(dir, categoryDir(rel));
+                if (!base.exists()) {
+                    base.mkdirs();
+                }
+                File target = uniqueRelative(base, sanitizeRelative(rel));
+                File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                File temp = new File(target.getAbsolutePath() + ".part");
+                try (FileOutputStream fos = new FileOutputStream(temp)) {
+                    doneTotal = receiveStream(in, fos, size, doneTotal, startedAt, rel, total);
+                    fos.flush();
+                }
+                if (!temp.renameTo(target)) {
+                    throw new IOException("保存文件失败");
+                }
+                writeJsonFrame(out, fileAckJson("file_done", displayName, size, true, ""));
+                synchronized (receivedFiles) {
+                    receivedFiles.add(new ReceivedFile(displayName, target.getAbsolutePath(), size,
+                            fromName, System.currentTimeMillis()));
+                    while (receivedFiles.size() > RECEIVED_LIMIT) {
+                        receivedFiles.remove(0);
                     }
-                    fos.write(buffer, 0, read);
-                    remaining -= read;
-                    doneTotal += read;
-                    updateProgress("recv", rel, total, doneTotal, startedAt);
-                }
-                fos.flush();
-            }
-            if (!temp.renameTo(target)) {
-                throw new IOException("保存文件失败");
-            }
-            writeJsonFrame(out, fileAckJson("file_done", displayName, size, true, ""));
-            synchronized (receivedFiles) {
-                receivedFiles.add(new ReceivedFile(displayName, target.getAbsolutePath(), size,
-                        fromName, System.currentTimeMillis()));
-                while (receivedFiles.size() > RECEIVED_LIMIT) {
-                    receivedFiles.remove(0);
                 }
             }
+        } catch (Exception error) {
+            finishProgress("recv", files.length() + " 个文件", total, doneTotal, false,
+                    error.toString(), startedAt);
+            throw error;
         }
-        finishProgress("recv", files.length() + " 个文件", total, true, null, startedAt);
+        finishProgress("recv", files.length() + " 个文件", total, doneTotal, true, null, startedAt);
         refreshUi();
     }
 
@@ -976,12 +1088,40 @@ public class MainActivity extends Activity {
             ack.put("size", size);
             ack.put("ok", ok);
             ack.put("error", error);
-            byte[] payload = ack.toString().getBytes(StandardCharsets.UTF_8);
-            out.writeInt(payload.length);
-            out.write(payload);
-            out.flush();
+            writeJsonFrame(out, ack);
         } catch (Exception ignored) {
         }
+    }
+
+    /** 读取一个文件的全部数据帧。 */
+    private long receiveStream(DataInputStream in, FileOutputStream fos, long size, long doneBase,
+            long startedAt, String name, long total) throws IOException {
+        long remaining = size;
+        while (remaining > 0) {
+            TypedFrame frame = readTypedFrame(in);
+            if (frame.kind == FRAME_DATA) {
+                fos.write(frame.payload);
+                remaining -= frame.payload.length;
+                doneBase += frame.payload.length;
+                updateProgress("recv", name, total, doneBase, startedAt);
+            } else if (frame.kind != FRAME_CONTROL) {
+                throw new IOException("未知帧类型");
+            }
+        }
+        return doneBase;
+    }
+
+    /** 发送一个文件的数据帧。 */
+    private long sendStream(DataOutputStream out, InputStream stream, long doneBase,
+            long startedAt, String name, long total) throws IOException {
+        byte[] buffer = new byte[FILE_CHUNK];
+        int read;
+        while ((read = stream.read(buffer)) > 0) {
+            writeDataFrame(out, buffer, read);
+            doneBase += read;
+            updateProgress("send", name, total, doneBase, startedAt);
+        }
+        return doneBase;
     }
 
     private void updateProgress(String direction, String fileName, long total, long done,
@@ -993,12 +1133,13 @@ public class MainActivity extends Activity {
                 + " · " + formatSpeed(speed) + " · 已用 " + formatDuration(elapsed));
     }
 
-    private void finishProgress(String direction, String fileName, long total,
+    private void finishProgress(String direction, String fileName, long total, long done,
             boolean ok, String error, long startedAt) {
         long elapsed = Math.max(1, System.currentTimeMillis() - startedAt);
         String text;
         if (!ok) {
-            text = "传输失败：" + fileName + " · " + error;
+            text = "传输失败：" + fileName + " · " + formatSize(done) + " / " + formatSize(total)
+                    + " · " + error;
         } else {
             double speed = total * 1000.0 / elapsed;
             text = (direction.equals("send") ? "已发送 " : "已接收 ") + fileName
@@ -1033,6 +1174,58 @@ public class MainActivity extends Activity {
         }
         long minutes = (long) (seconds / 60);
         return minutes + " 分 " + Math.round(seconds - minutes * 60) + " 秒";
+    }
+
+    /** 按后缀给接收方分类目录。 */
+    private static String categoryDir(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String ext = dot >= 0 ? lower.substring(dot + 1) : "";
+        if (ext.matches("png|jpg|jpeg|gif|webp|bmp|heic|heif|svg|ico|tif|tiff")) {
+            return "图片";
+        }
+        if (ext.matches("mp4|mov|avi|mkv|webm|flv|wmv|m4v")) {
+            return "视频";
+        }
+        if (ext.matches("mp3|wav|flac|aac|ogg|m4a|wma|opus")) {
+            return "音频";
+        }
+        if (ext.matches("pdf|doc|docx|xls|xlsx|ppt|pptx|txt|md|csv|rtf|odt|ods|odp|epub")) {
+            return "文档";
+        }
+        if (ext.matches("zip|rar|7z|tar|gz|bz2|xz|zst")) {
+            return "压缩包";
+        }
+        return "其他";
+    }
+
+    /** 清理接收目录下失败的 .part 临时文件与空目录。 */
+    private void cleanTempFiles() {
+        File dir = receivedDir();
+        int[] removed = {0};
+        cleanPartFiles(dir, removed, true);
+        toast("已清理 " + removed[0] + " 个临时文件");
+        refreshUi();
+    }
+
+    private static void cleanPartFiles(File dir, int[] removed, boolean isRoot) {
+        File[] entries = dir.listFiles();
+        if (entries == null) {
+            return;
+        }
+        for (File entry : entries) {
+            if (entry.isDirectory()) {
+                cleanPartFiles(entry, removed, false);
+                File[] left = entry.listFiles();
+                if (!isRoot && left != null && left.length == 0) {
+                    entry.delete();
+                }
+            } else if (entry.getName().toLowerCase(Locale.ROOT).endsWith(".part")) {
+                if (entry.delete()) {
+                    removed[0]++;
+                }
+            }
+        }
     }
 
     private File receivedDir() {
@@ -1206,13 +1399,7 @@ public class MainActivity extends Activity {
                     if (stream == null) {
                         throw new IOException("无法打开文件");
                     }
-                    byte[] buffer = new byte[FILE_CHUNK];
-                    int read;
-                    while ((read = stream.read(buffer)) > 0) {
-                        out.write(buffer, 0, read);
-                        doneTotal += read;
-                        updateProgress("send", name, total, doneTotal, startedAt);
-                    }
+                    doneTotal = sendStream(out, stream, doneTotal, startedAt, name, total);
                 }
                 JSONObject doneFrame = readJsonFrame(in);
                 if (!doneFrame.optBoolean("ok")) {
@@ -1220,10 +1407,11 @@ public class MainActivity extends Activity {
                 }
             }
 
-            finishProgress("send", uris.size() + " 个文件", total, true, null, startedAt);
+            finishProgress("send", uris.size() + " 个文件", total, doneTotal, true, null, startedAt);
             runOnUiThread(() -> toast("已发送 " + uris.size() + " 个文件"));
         } catch (Exception error) {
-            finishProgress("send", uris.size() + " 个文件", total, false, error.toString(), startedAt);
+            finishProgress("send", uris.size() + " 个文件", total, doneTotal, false,
+                    error.toString(), startedAt);
             runOnUiThread(() -> toast("发送文件失败：" + error));
         } finally {
             if (socket != null) {
@@ -1235,22 +1423,52 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final int FRAME_CONTROL = 0;
+    private static final int FRAME_DATA = 1;
+
+    private static final class TypedFrame {
+        final int kind;
+        final byte[] payload;
+
+        TypedFrame(int kind, byte[] payload) {
+            this.kind = kind;
+            this.payload = payload;
+        }
+    }
+
     private void writeJsonFrame(DataOutputStream out, JSONObject json) throws IOException {
         byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
-        out.writeInt(payload.length);
+        out.writeInt(payload.length + 1);
+        out.writeByte(FRAME_CONTROL);
         out.write(payload);
         out.flush();
     }
 
-    private static JSONObject readJsonFrame(DataInputStream in) throws IOException {
+    private static void writeDataFrame(DataOutputStream out, byte[] data, int length)
+            throws IOException {
+        out.writeInt(length + 1);
+        out.writeByte(FRAME_DATA);
+        out.write(data, 0, length);
+    }
+
+    private static TypedFrame readTypedFrame(DataInputStream in) throws IOException {
         int length = in.readInt();
-        if (length <= 0 || length > MAX_FRAME_BYTES) {
+        if (length <= 0 || length > MAX_FRAME_BYTES + 1) {
             throw new IOException("报文长度非法");
         }
-        byte[] payload = new byte[length];
+        int kind = in.readUnsignedByte();
+        byte[] payload = new byte[length - 1];
         in.readFully(payload);
+        return new TypedFrame(kind, payload);
+    }
+
+    private static JSONObject readJsonFrame(DataInputStream in) throws IOException {
+        TypedFrame frame = readTypedFrame(in);
+        if (frame.kind != FRAME_CONTROL) {
+            throw new IOException("期望控制帧");
+        }
         try {
-            return new JSONObject(new String(payload, StandardCharsets.UTF_8));
+            return new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
         } catch (Exception error) {
             throw new IOException("报文解析失败", error);
         }
@@ -1294,10 +1512,7 @@ public class MainActivity extends Activity {
             ack.put("type", "ack");
             ack.put("ok", ok);
             ack.put("error", error);
-            byte[] payload = ack.toString().getBytes(StandardCharsets.UTF_8);
-            out.writeInt(payload.length);
-            out.write(payload);
-            out.flush();
+            writeJsonFrame(out, ack);
         } catch (Exception ignored) {
         }
     }
@@ -1335,20 +1550,11 @@ public class MainActivity extends Activity {
                 json.put("from", selfId);
                 json.put("fromName", selfName);
                 json.put("text", text);
-                byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-                out.writeInt(payload.length);
-                out.write(payload);
-                out.flush();
+                writeJsonFrame(out, json);
 
                 DataInputStream in = new DataInputStream(socket.getInputStream());
-                int length = in.readInt();
-                if (length <= 0 || length > MAX_FRAME_BYTES) {
-                    throw new IOException("回执长度非法");
-                }
-                byte[] ackPayload = new byte[length];
-                in.readFully(ackPayload);
-                JSONObject ack = new JSONObject(new String(ackPayload, StandardCharsets.UTF_8));
+                JSONObject ack = readJsonFrame(in);
                 boolean ok = ack.optBoolean("ok");
                 String error = ack.optString("error");
                 runOnUiThread(() -> {

@@ -48,7 +48,8 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - `gradle.properties` 已开配置缓存（`org.gradle.configuration-cache=true`）：首次配置后连续构建约十几秒；改 build 脚本、`gradle.properties` 或 `keystore.properties` 后第一次会重新配置。
 - 本机已把 `android/` 加入 Windows Defender 排除项（实时扫描大量 dex/jar 会明显拖慢）；换机器要重新加。
 - 签名：从**不入库**的 `android/keystore.properties` 读取；文件缺失时 release 自动退回 debug 签名（仍可安装）。`keystore.jks`、`local.properties`、`build/`、`.gradle/` 均已忽略，不要把密钥或本机路径提交。
-- 协议两端必须同步：发现 `UDP 239.255.66.88:53320`（2 秒心跳、7 秒超时），文本 `TCP 53321`（4 字节大端长度 + UTF-8 JSON + 接收方 ack）。改任一端都要同时改另一端，并跑 `cargo test --lib lan_share`。
+- 协议两端必须同步：发现 `UDP 239.255.66.88:53320`（2 秒心跳、7 秒超时），传输 `TCP 53321`，帧格式为「4 字节大端长度 + 1 字节类型（0=控制/JSON、1=二进制数据）+ 载荷」；控制帧含 `text`/`ack`、`batch`/`batch_ack`、`file`/`file_ack`/`file_done`。单文件是批次特例；文件夹传输保留相对路径并落到接收目录的 `文件夹/` 下。改任一端都要同时改另一端，并跑 `cargo test --lib lan_share`。
+- 接收目录分类：接收方按后缀落到 `图片`/`视频`/`音频`/`文档`/`压缩包`/`其他`；两端都有「清理临时文件」按钮删除失败的 `.part`。
 - 联调脚本：`android/tools/mock_peer.py`（发现对端模拟）、`android/tools/send_text.py`（文本对端模拟）。
 
 ## 代码风格

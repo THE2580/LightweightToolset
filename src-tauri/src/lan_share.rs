@@ -142,6 +142,10 @@ pub struct LanShareSnapshot {
     pub inbox: Vec<LanTextMessage>,
     pub transfer: Option<TransferState>,
     pub received: Vec<ReceivedFile>,
+    /// 绑定的设备 id（仅对绑定设备自动同步/自动发送）。
+    pub bound_device_id: Option<String>,
+    /// 剪贴板自动同步开关。
+    pub clipboard_sync: bool,
     pub error: Option<String>,
 }
 
@@ -156,6 +160,8 @@ impl Default for LanShareSnapshot {
             inbox: Vec::new(),
             transfer: None,
             received: Vec::new(),
+            bound_device_id: None,
+            clipboard_sync: false,
             error: None,
         }
     }
@@ -181,11 +187,16 @@ struct Session {
     transfer: Arc<Mutex<Option<TransferState>>>,
     received: Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: std::path::PathBuf,
+    storage_dir: std::path::PathBuf,
+    bound_device_id: Arc<Mutex<Option<String>>>,
+    clipboard_sync: Arc<AtomicBool>,
+    skip_clipboard: Arc<Mutex<Option<String>>>,
     send_sockets: Vec<UdpSocket>,
     self_id: String,
     self_name: String,
     thread: Option<thread::JoinHandle<()>>,
     transfer_thread: Option<thread::JoinHandle<()>>,
+    clipboard_thread: Option<thread::JoinHandle<()>>,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -386,6 +397,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let received_dir = storage_dir.join(RECEIVED_DIR_NAME);
     let _ = fs::create_dir_all(&received_dir);
     let stop = Arc::new(AtomicBool::new(false));
+    let bound_device_id = Arc::new(Mutex::new(read_bound_device(&storage_dir)));
+    let clipboard_sync = Arc::new(AtomicBool::new(read_clipboard_sync(&storage_dir)));
+    let skip_clipboard: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let packet = Packet {
         app: APP_TAG.to_owned(),
@@ -431,6 +445,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let tcp_transfer = Arc::clone(&transfer);
     let tcp_received = Arc::clone(&received);
     let tcp_received_dir = received_dir.clone();
+    let tcp_skip = Arc::clone(&skip_clipboard);
     let transfer_thread = thread::Builder::new()
         .name("lan-share-transfer".to_owned())
         .spawn(move || {
@@ -443,9 +458,32 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                 tcp_transfer,
                 tcp_received,
                 tcp_received_dir,
+                tcp_skip,
             )
         })
         .map_err(|error| format!("启动传输线程失败: {error}"))?;
+
+    let clip_devices = Arc::clone(&devices);
+    let clip_bound = Arc::clone(&bound_device_id);
+    let clip_sync = Arc::clone(&clipboard_sync);
+    let clip_skip = Arc::clone(&skip_clipboard);
+    let clip_stop = Arc::clone(&stop);
+    let clip_self_id = self_id.clone();
+    let clip_self_name = self_name.clone();
+    let clipboard_thread = thread::Builder::new()
+        .name("lan-share-clipboard".to_owned())
+        .spawn(move || {
+            clipboard_loop(
+                clip_devices,
+                clip_bound,
+                clip_sync,
+                clip_skip,
+                clip_stop,
+                clip_self_id,
+                clip_self_name,
+            )
+        })
+        .map_err(|error| format!("启动剪贴板同步线程失败: {error}"))?;
 
     *guard = Some(Session {
         stop,
@@ -455,11 +493,16 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         transfer,
         received,
         received_dir,
+        storage_dir,
+        bound_device_id,
+        clipboard_sync,
+        skip_clipboard,
         send_sockets,
         self_id,
         self_name,
         thread: Some(handle),
         transfer_thread: Some(transfer_thread),
+        clipboard_thread: Some(clipboard_thread),
     });
     Ok(())
 }
@@ -598,6 +641,9 @@ struct Frame {
     /// 文件相对路径（可能包含子目录，用于保留文件夹结构）。
     #[serde(rename = "relPath", default)]
     rel_path: String,
+    /// 文本来源：空 = 普通文本，`clipboard` = 剪贴板同步。
+    #[serde(default)]
+    source: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -622,6 +668,7 @@ fn ack_frame(ok: bool, error: &str) -> Frame {
         files: Vec::new(),
         index: 0,
         rel_path: String::new(),
+        source: String::new(),
     }
 }
 
@@ -640,6 +687,7 @@ fn file_result_frame(kind: &str, name: &str, size: u64, ok: bool, error: &str) -
         files: Vec::new(),
         index: 0,
         rel_path: String::new(),
+        source: String::new(),
     }
 }
 
@@ -658,31 +706,56 @@ fn batch_frame(files: &[BatchFile], total_size: u64) -> Frame {
         files: files.to_vec(),
         index: 0,
         rel_path: String::new(),
+        source: String::new(),
     }
 }
 
-fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
-    let length = u32::try_from(payload.len()).map_err(|_| "报文过长".to_owned())?;
+const FRAME_CONTROL: u8 = 0;
+const FRAME_DATA: u8 = 1;
+
+fn write_typed_frame(stream: &mut TcpStream, kind: u8, payload: &[u8]) -> Result<(), String> {
+    let length = u32::try_from(payload.len() + 1).map_err(|_| "报文过长".to_owned())?;
     stream
         .write_all(&length.to_be_bytes())
+        .and_then(|_| stream.write_all(&[kind]))
         .and_then(|_| stream.write_all(payload))
         .and_then(|_| stream.flush())
         .map_err(|error| format!("发送失败: {error}"))
 }
 
-fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
+    write_typed_frame(stream, FRAME_CONTROL, payload)
+}
+
+fn write_data_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
+    write_typed_frame(stream, FRAME_DATA, payload)
+}
+
+fn read_typed_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>), String> {
     let mut length_buffer = [0_u8; 4];
     stream
         .read_exact(&mut length_buffer)
         .map_err(|error| format!("读取失败: {error}"))?;
     let length = u32::from_be_bytes(length_buffer) as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
+    if length == 0 || length > MAX_FRAME_BYTES + 1 {
         return Err("报文长度非法".to_owned());
     }
-    let mut payload = vec![0_u8; length];
+    let mut kind = [0_u8; 1];
+    stream
+        .read_exact(&mut kind)
+        .map_err(|error| format!("读取失败: {error}"))?;
+    let mut payload = vec![0_u8; length - 1];
     stream
         .read_exact(&mut payload)
         .map_err(|error| format!("读取失败: {error}"))?;
+    Ok((kind[0], payload))
+}
+
+fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+    let (kind, payload) = read_typed_frame(stream)?;
+    if kind != FRAME_CONTROL {
+        return Err("期望控制帧".to_owned());
+    }
     Ok(payload)
 }
 
@@ -696,6 +769,7 @@ fn transfer_loop(
     transfer: Arc<Mutex<Option<TransferState>>>,
     received: Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: std::path::PathBuf,
+    skip_clipboard: Arc<Mutex<Option<String>>>,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
@@ -707,6 +781,7 @@ fn transfer_loop(
                     &transfer,
                     &received,
                     &received_dir,
+                    &skip_clipboard,
                 ) {
                     if let Ok(mut slot) = error.lock() {
                         *slot = Some(message);
@@ -733,6 +808,7 @@ fn handle_incoming(
     transfer: &Arc<Mutex<Option<TransferState>>>,
     received: &Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: &std::path::Path,
+    skip_clipboard: &Arc<Mutex<Option<String>>>,
 ) -> Result<(), String> {
     // Windows 上非阻塞 listener accept 出的连接会继承非阻塞模式，
     // 直接读会立刻返回 WSAEWOULDBLOCK；必须显式设回阻塞，读超时才生效。
@@ -749,7 +825,7 @@ fn handle_incoming(
         return Ok(());
     }
     match frame.kind.as_str() {
-        "text" => receive_text(stream, frame, inbox),
+        "text" => receive_text(stream, frame, inbox, skip_clipboard),
         "file" => receive_file(stream, frame, transfer, received, received_dir),
         "batch" => receive_batch(stream, frame, transfer, received, received_dir),
         other => Err(format!("未知报文类型 {other}")),
@@ -760,8 +836,26 @@ fn receive_text(
     mut stream: TcpStream,
     frame: Frame,
     inbox: &Arc<Mutex<Vec<LanTextMessage>>>,
+    skip_clipboard: &Arc<Mutex<Option<String>>>,
 ) -> Result<(), String> {
+    let is_clipboard = frame.source == "clipboard";
     let text = frame.text;
+    if is_clipboard {
+        if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
+            let ack = ack_frame(false, "剪贴板文本非法");
+            let bytes = serde_json::to_vec(&ack).map_err(|error| error.to_string())?;
+            write_frame(&mut stream, &bytes)?;
+            return Ok(());
+        }
+        if let Ok(mut slot) = skip_clipboard.lock() {
+            *slot = Some(text.clone());
+        }
+        write_clipboard_text(&text);
+        let ack = ack_frame(true, "");
+        let bytes = serde_json::to_vec(&ack).map_err(|error| error.to_string())?;
+        write_frame(&mut stream, &bytes)?;
+        return Ok(());
+    }
     let rejection = if text.trim().is_empty() {
         Some("文本为空")
     } else if text.len() > MAX_TEXT_BYTES {
@@ -812,7 +906,9 @@ fn receive_file(
         return Ok(());
     }
 
-    let target = unique_path(received_dir, &name);
+    let category = received_dir.join(category_dir(&name));
+    let _ = std::fs::create_dir_all(&category);
+    let target = unique_path(&category, &name);
     let temp = target.with_extension("part");
     let accept = file_result_frame("file_ack", &name, size, true, "");
     let bytes = serde_json::to_vec(&accept).map_err(|error| error.to_string())?;
@@ -824,14 +920,15 @@ fn receive_file(
     );
     let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
 
-    match write_incoming_file(&mut stream, &temp, size, transfer) {
+    let mut done_total = 0u64;
+    match write_incoming_file(&mut stream, &temp, size, transfer, &mut done_total) {
         Ok(done) => {
             if let Err(error) = std::fs::rename(&temp, &target) {
                 let _ = std::fs::remove_file(&temp);
                 let message = format!("保存文件失败: {error}");
                 let fail = file_result_frame("file_done", &name, 0, false, &message);
                 let _ = write_frame(&mut stream, &serde_json::to_vec(&fail).unwrap_or_default());
-                set_transfer_error(transfer, "recv", &frame.from_name, &name, size, 0, &message);
+                set_transfer_error(transfer, "recv", &frame.from_name, &name, size, &message);
                 return Err(message);
             }
             let done_frame = file_result_frame("file_done", &name, done, true, "");
@@ -856,10 +953,57 @@ fn receive_file(
             let _ = std::fs::remove_file(&temp);
             let fail = file_result_frame("file_done", &name, 0, false, &message);
             let _ = write_frame(&mut stream, &serde_json::to_vec(&fail).unwrap_or_default());
-            set_transfer_error(transfer, "recv", &frame.from_name, &name, size, 0, &message);
+            set_transfer_error(transfer, "recv", &frame.from_name, &name, size, &message);
             Err(message)
         }
     }
+}
+
+/// 读取一个文件的全部数据帧。
+fn receive_file_stream(
+    stream: &mut TcpStream,
+    mut remaining: u64,
+    file: &mut std::fs::File,
+    transfer: &Arc<Mutex<Option<TransferState>>>,
+    done_total: &mut u64,
+) -> Result<(), String> {
+    while remaining > 0 {
+        let (kind, payload) = read_typed_frame(stream)?;
+        match kind {
+            FRAME_DATA => {
+                file.write_all(&payload)
+                    .map_err(|error| format!("写入文件失败: {error}"))?;
+                remaining = remaining.saturating_sub(payload.len() as u64);
+                *done_total += payload.len() as u64;
+                advance_transfer(transfer, *done_total);
+            }
+            FRAME_CONTROL => {}
+            _ => return Err("未知帧类型".to_owned()),
+        }
+    }
+    Ok(())
+}
+
+/// 发送一个文件的数据（分块数据帧）。
+fn send_file_stream(
+    stream: &mut TcpStream,
+    file: &mut std::fs::File,
+    transfer: &Arc<Mutex<Option<TransferState>>>,
+    done_total: &mut u64,
+) -> Result<(), String> {
+    let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取文件失败: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        write_data_frame(stream, &buffer[..read])?;
+        *done_total += read as u64;
+        advance_transfer(transfer, *done_total);
+    }
+    Ok(())
 }
 
 fn write_incoming_file(
@@ -867,25 +1011,13 @@ fn write_incoming_file(
     temp: &std::path::Path,
     size: u64,
     transfer: &Arc<Mutex<Option<TransferState>>>,
+    done_total: &mut u64,
 ) -> Result<u64, String> {
     let mut file =
         std::fs::File::create(temp).map_err(|error| format!("创建文件失败: {error}"))?;
-    let mut remaining = size;
-    let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
-    let mut done = 0u64;
-    while remaining > 0 {
-        let want = remaining.min(buffer.len() as u64) as usize;
-        stream
-            .read_exact(&mut buffer[..want])
-            .map_err(|error| format!("接收文件数据失败: {error}"))?;
-        file.write_all(&buffer[..want])
-            .map_err(|error| format!("写入文件失败: {error}"))?;
-        done += want as u64;
-        remaining -= want as u64;
-        advance_transfer(transfer, done);
-    }
+    receive_file_stream(stream, size, &mut file, transfer, done_total)?;
     file.flush().map_err(|error| format!("写入文件失败: {error}"))?;
-    Ok(done)
+    Ok(size)
 }
 
 fn set_transfer(transfer: &Arc<Mutex<Option<TransferState>>>, state: TransferState) {
@@ -932,9 +1064,17 @@ fn set_transfer_error(
     peer_name: &str,
     file_name: &str,
     total: u64,
-    done: u64,
     error: &str,
 ) {
+    // 失败/取消时保留已传输进度，不要把进度清零。
+    let (done, files_total, files_done) = transfer
+        .lock()
+        .ok()
+        .and_then(|slot| {
+            slot.as_ref()
+                .map(|state| (state.done_bytes, state.files_total, state.files_done))
+        })
+        .unwrap_or((0, 0, 0));
     set_transfer(
         transfer,
         TransferState {
@@ -943,12 +1083,12 @@ fn set_transfer_error(
             peer_name: peer_name.to_owned(),
             file_name: file_name.to_owned(),
             total_bytes: total,
-            done_bytes: done,
+            done_bytes: done.min(total),
             started_at_ms: now_ms(),
             elapsed_ms: 0,
             speed_bps: 0,
-            files_total: 0,
-            files_done: 0,
+            files_total,
+            files_done,
             current_file: String::new(),
             error: Some(error.to_owned()),
         },
@@ -1000,6 +1140,62 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 }
 
 /// 接收一个批次：读文件清单 → 逐个收文件 → 按相对路径落盘。
+/// 按文件后缀给接收方分类目录。
+fn category_dir(file_name: &str) -> &'static str {
+    let extension = std::path::Path::new(file_name)
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" | "ico"
+        | "tif" | "tiff" => "图片",
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "flv" | "wmv" | "m4v" => "视频",
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" => "音频",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv"
+        | "rtf" | "odt" | "ods" | "odp" | "epub" => "文档",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" => "压缩包",
+        _ => "其他",
+    }
+}
+
+/// 删除接收目录下所有 `.part` 残留，并顺带清理空目录；返回删除的文件数。
+pub fn clean_temp_files() -> Result<usize, String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let mut removed = 0;
+    clean_part_files(&current.received_dir, &mut removed, true)?;
+    Ok(removed)
+}
+
+fn clean_part_files(
+    dir: &std::path::Path,
+    removed: &mut usize,
+    is_root: bool,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|error| format!("读取目录失败: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("读取目录失败: {error}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            clean_part_files(&path, removed, false)?;
+            let empty = std::fs::read_dir(&path)
+                .map(|mut iterator| iterator.next().is_none())
+                .unwrap_or(false);
+            if empty && !is_root {
+                let _ = std::fs::remove_dir(&path);
+            }
+        } else if path
+            .extension()
+            .map(|value| value.eq_ignore_ascii_case("part"))
+            .unwrap_or(false)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            *removed += 1;
+        }
+    }
+    Ok(())
+}
+
 fn receive_batch(
     mut stream: TcpStream,
     frame: Frame,
@@ -1056,7 +1252,15 @@ fn receive_batch(
                 return Err("非法文件路径".to_owned());
             }
         };
-        let target = unique_relative_path(received_dir, &relative);
+        // 文件夹传输（相对路径带目录）统一落到「文件夹」下；单文件按后缀分类。
+        let is_folder = rel_raw.contains('/') || rel_raw.contains('\\');
+        let base = if is_folder {
+            received_dir.join("文件夹")
+        } else {
+            received_dir.join(category_dir(&rel_raw))
+        };
+        let _ = std::fs::create_dir_all(&base);
+        let target = unique_relative_path(&base, &relative);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| format!("创建目录失败: {error}"))?;
         }
@@ -1074,24 +1278,35 @@ fn receive_batch(
 
         let mut file =
             std::fs::File::create(&temp).map_err(|error| format!("创建文件失败: {error}"))?;
-        let mut remaining = size;
-        let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
-        let mut written = 0u64;
-        while remaining > 0 {
-            let want = remaining.min(buffer.len() as u64) as usize;
-            stream
-                .read_exact(&mut buffer[..want])
-                .map_err(|error| format!("接收文件数据失败: {error}"))?;
-            file.write_all(&buffer[..want])
-                .map_err(|error| format!("写入文件失败: {error}"))?;
-            remaining -= want as u64;
-            written += want as u64;
-            done_total += want as u64;
-            advance_transfer(transfer, done_total);
-        }
-        file.flush().map_err(|error| format!("写入文件失败: {error}"))?;
+        let stream_result =
+            receive_file_stream(&mut stream, size, &mut file, transfer, &mut done_total);
+        let flush_result = file.flush();
         drop(file);
-        let _ = written;
+        if let Err(message) = stream_result {
+            let _ = std::fs::remove_file(&temp);
+            set_transfer_error(
+                transfer,
+                "recv",
+                &frame.from_name,
+                &display_name,
+                total,
+                &message,
+            );
+            return Err(message);
+        }
+        if let Err(error) = flush_result {
+            let _ = std::fs::remove_file(&temp);
+            let message = format!("写入文件失败: {error}");
+            set_transfer_error(
+                transfer,
+                "recv",
+                &frame.from_name,
+                &display_name,
+                total,
+                &message,
+            );
+            return Err(message);
+        }
         std::fs::rename(&temp, &target).map_err(|error| format!("保存文件失败: {error}"))?;
 
         let done = file_result_frame("file_done", &display_name, size, true, "");
@@ -1267,6 +1482,7 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
         files: Vec::new(),
         index: 0,
         rel_path: String::new(),
+        source: String::new(),
     };
     let payload = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &payload)?;
@@ -1356,14 +1572,13 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
                     &sender_peer,
                     &sender_name,
                     size,
-                    0,
                     &message,
                 );
             }
         })
         .map_err(move |error| {
             let message = format!("启动发送线程失败: {error}");
-            set_transfer_error(&fail_transfer, "send", &fail_peer, &fail_name, size, 0, &message);
+            set_transfer_error(&fail_transfer, "send", &fail_peer, &fail_name, size, &message);
             message
         })?;
     Ok(())
@@ -1396,6 +1611,7 @@ fn do_send_file(
         files: Vec::new(),
         index: 0,
         rel_path: String::new(),
+        source: String::new(),
     };
     let bytes = serde_json::to_vec(&offer).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
@@ -1412,21 +1628,8 @@ fn do_send_file(
     }
 
     let mut file = std::fs::File::open(path).map_err(|error| format!("打开文件失败: {error}"))?;
-    let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
     let mut done = 0u64;
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("读取文件失败: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        stream
-            .write_all(&buffer[..read])
-            .map_err(|error| format!("发送文件数据失败: {error}"))?;
-        done += read as u64;
-        advance_transfer(transfer, done);
-    }
+    send_file_stream(&mut stream, &mut file, transfer, &mut done)?;
     stream
         .flush()
         .map_err(|error| format!("发送文件数据失败: {error}"))?;
@@ -1563,23 +1766,26 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
     thread::Builder::new()
         .name("lan-share-send-files".to_owned())
         .spawn(move || {
-            if let Err(message) =
-                do_send_files(address, &self_id, &self_name, &entries, &sender_transfer)
-            {
+            if let Err(message) = do_send_files(
+                address,
+                &self_id,
+                &self_name,
+                &entries,
+                &sender_transfer,
+            ) {
                 set_transfer_error(
                     &sender_transfer,
                     "send",
                     &sender_peer,
                     &sender_label,
                     total,
-                    0,
                     &message,
                 );
             }
         })
         .map_err(move |error| {
             let message = format!("启动发送线程失败: {error}");
-            set_transfer_error(&fail_transfer, "send", &fail_peer, &fail_label, total, 0, &message);
+            set_transfer_error(&fail_transfer, "send", &fail_peer, &fail_label, total, &message);
             message
         })?;
     Ok(())
@@ -1641,6 +1847,7 @@ fn do_send_files(
             files: Vec::new(),
             index,
             rel_path: entry.rel_path.clone(),
+            source: String::new(),
         };
         let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
         write_frame(&mut stream, &bytes)?;
@@ -1658,20 +1865,7 @@ fn do_send_files(
 
         let mut file = std::fs::File::open(&entry.abs_path)
             .map_err(|error| format!("打开文件失败: {error}"))?;
-        let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| format!("读取文件失败: {error}"))?;
-            if read == 0 {
-                break;
-            }
-            stream
-                .write_all(&buffer[..read])
-                .map_err(|error| format!("发送文件数据失败: {error}"))?;
-            done_total += read as u64;
-            advance_transfer(transfer, done_total);
-        }
+        send_file_stream(&mut stream, &mut file, transfer, &mut done_total)?;
 
         let done_payload = read_frame(&mut stream)?;
         let done_frame = serde_json::from_slice::<Frame>(&done_payload)
@@ -1705,6 +1899,225 @@ pub fn clear_inbox() {
     }
 }
 
+// ---- 剪贴板同步（仅绑定设备） ----
+
+fn bound_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("lan_share_bound.txt")
+}
+
+fn clipboard_sync_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("lan_share_clipboard_sync.txt")
+}
+
+fn read_bound_device(dir: &std::path::Path) -> Option<String> {
+    fs::read_to_string(bound_file(dir))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn read_clipboard_sync(dir: &std::path::Path) -> bool {
+    fs::read_to_string(clipboard_sync_file(dir))
+        .map(|value| value.trim() == "1")
+        .unwrap_or(false)
+}
+
+pub fn set_bound_device(device_id: Option<String>) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let normalized = device_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Ok(mut slot) = current.bound_device_id.lock() {
+        *slot = normalized.clone();
+    }
+    match &normalized {
+        Some(id) => {
+            fs::write(bound_file(&current.storage_dir), id)
+                .map_err(|error| format!("保存绑定设备失败: {error}"))?;
+        }
+        None => {
+            let _ = fs::remove_file(bound_file(&current.storage_dir));
+        }
+    }
+    Ok(())
+}
+
+pub fn set_clipboard_sync(enabled: bool) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    current.clipboard_sync.store(enabled, Ordering::Release);
+    fs::write(
+        clipboard_sync_file(&current.storage_dir),
+        if enabled { "1" } else { "0" },
+    )
+    .map_err(|error| format!("保存剪贴板同步设置失败: {error}"))?;
+    Ok(())
+}
+
+fn clipboard_loop(
+    devices: Arc<Mutex<BTreeMap<String, LanDevice>>>,
+    bound: Arc<Mutex<Option<String>>>,
+    sync: Arc<AtomicBool>,
+    skip: Arc<Mutex<Option<String>>>,
+    stop: Arc<AtomicBool>,
+    self_id: String,
+    self_name: String,
+) {
+    let mut last_text = String::new();
+    while !stop.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(700));
+        if !sync.load(Ordering::Acquire) {
+            continue;
+        }
+        let Some(text) = read_clipboard_text() else {
+            continue;
+        };
+        if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
+            continue;
+        }
+        if let Ok(mut slot) = skip.lock() {
+            if slot.as_deref() == Some(text.as_str()) {
+                *slot = None;
+                last_text = text;
+                continue;
+            }
+        }
+        if text == last_text {
+            continue;
+        }
+        last_text = text.clone();
+
+        let bound_id = bound.lock().ok().and_then(|slot| slot.clone());
+        let Some(bound_id) = bound_id else {
+            continue;
+        };
+        let device = devices
+            .lock()
+            .ok()
+            .and_then(|table| table.get(&bound_id).cloned());
+        let Some(device) = device else {
+            continue;
+        };
+        let _ = send_text_to_device(&device.ip, &self_id, &self_name, &text, "clipboard");
+    }
+}
+
+/// 直接向指定 IP 发一段文本（剪贴板同步用，不经过设备表查找）。
+fn send_text_to_device(
+    ip: &str,
+    self_id: &str,
+    self_name: &str,
+    text: &str,
+    source: &str,
+) -> Result<(), String> {
+    let address = SocketAddr::from((
+        ip.parse::<Ipv4Addr>().map_err(|_| "设备地址无效")?,
+        TRANSFER_PORT,
+    ));
+    let mut stream = connect_with_local_source(address)?;
+    let _ = stream.set_read_timeout(Some(TRANSPORT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(TRANSPORT_TIMEOUT));
+    let frame = Frame {
+        app: APP_TAG.to_owned(),
+        proto: PROTO_VERSION,
+        kind: "text".to_owned(),
+        from: self_id.to_owned(),
+        from_name: self_name.to_owned(),
+        text: text.to_owned(),
+        ok: false,
+        error: String::new(),
+        name: String::new(),
+        size: 0,
+        files: Vec::new(),
+        index: 0,
+        rel_path: String::new(),
+        source: source.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
+    write_frame(&mut stream, &bytes)?;
+    let ack_payload = read_frame(&mut stream)?;
+    let ack = serde_json::from_slice::<Frame>(&ack_payload)
+        .map_err(|error| format!("回执解析失败: {error}"))?;
+    if !ack.ok {
+        return Err(ack.error);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return None;
+        }
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let pointer = GlobalLock(handle);
+        if pointer.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let mut length = 0usize;
+        let wide = pointer as *const u16;
+        while *wide.add(length) != 0 {
+            length += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(wide, length));
+        GlobalUnlock(handle);
+        CloseClipboard();
+        Some(text)
+    }
+}
+
+#[cfg(not(windows))]
+fn read_clipboard_text() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn write_clipboard_text(text: &str) {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !handle.is_null() {
+            let pointer = GlobalLock(handle);
+            if !pointer.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, pointer as *mut u8, bytes);
+                GlobalUnlock(handle);
+                SetClipboardData(CF_UNICODETEXT, handle);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+#[cfg(not(windows))]
+fn write_clipboard_text(_text: &str) {}
+
 pub fn stop() {
     let Ok(mut guard) = session().lock() else {
         return;
@@ -1717,6 +2130,9 @@ pub fn stop() {
         let _ = handle.join();
     }
     if let Some(handle) = current.transfer_thread.take() {
+        let _ = handle.join();
+    }
+    if let Some(handle) = current.clipboard_thread.take() {
         let _ = handle.join();
     }
     let devices = Arc::clone(&current.devices);
@@ -1760,6 +2176,7 @@ pub fn snapshot() -> LanShareSnapshot {
     if local_ips.is_empty() {
         local_ips.push("127.0.0.1".to_owned());
     }
+    let bound_device_id = current.bound_device_id.lock().ok().and_then(|slot| slot.clone());
     LanShareSnapshot {
         running: true,
         self_id: current.self_id.clone(),
@@ -1769,6 +2186,8 @@ pub fn snapshot() -> LanShareSnapshot {
         inbox,
         transfer,
         received,
+        bound_device_id,
+        clipboard_sync: current.clipboard_sync.load(Ordering::Acquire),
         error,
     }
 }

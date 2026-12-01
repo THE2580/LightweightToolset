@@ -502,6 +502,24 @@ fn lan_share_send_files(device_id: String, paths: Vec<String>) -> Result<(), Str
     lan_share::send_files(&device_id, &paths)
 }
 
+/// 局域网互传：设置绑定设备（绑定设备自动预选、剪贴板同步目标）。
+#[tauri::command]
+fn lan_share_set_bound_device(device_id: Option<String>) -> Result<(), String> {
+    lan_share::set_bound_device(device_id)
+}
+
+/// 局域网互传：开关剪贴板自动同步。
+#[tauri::command]
+fn lan_share_set_clipboard_sync(enabled: bool) -> Result<(), String> {
+    lan_share::set_clipboard_sync(enabled)
+}
+
+/// 局域网互传：清理接收目录里失败的 `.part` 临时文件。
+#[tauri::command]
+fn lan_share_clean_temp() -> Result<usize, String> {
+    lan_share::clean_temp_files()
+}
+
 /// 局域网互传：清空接收箱。
 #[tauri::command]
 fn lan_share_clear_inbox() {
@@ -2161,6 +2179,9 @@ pub fn run() {
             lan_share_send_text,
             lan_share_send_file,
             lan_share_send_files,
+            lan_share_set_bound_device,
+            lan_share_set_clipboard_sync,
+            lan_share_clean_temp,
             lan_share_clear_inbox,
             set_tool_hotkey,
             clear_tool_hotkey,
