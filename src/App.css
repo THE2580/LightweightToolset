@@ -859,8 +859,7 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
   pointer-events: none;
   transition: opacity 140ms ease;
 }
-.lan-share-device-card:hover .lan-share-device-actions,
-.lan-share-device-card:focus-within .lan-share-device-actions {
+.lan-share-device-card:hover .lan-share-device-actions {
   opacity: 1;
   pointer-events: auto;
 }

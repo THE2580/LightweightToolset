@@ -3049,13 +3049,16 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
           ) : (
             <ul className="lan-share-devices" style={{ listStyle: "none", margin: 0, padding: 0 }}>
               {devices.map((device) => (
-                <li key={device.id} style={{ marginBottom: 6 }}>
+                <li key={device.id} style={{ marginBottom: 8 }}>
                   <div className="lan-share-device-card">
                     <button
                       className={device.id === selectedId ? "lan-share-device is-selected" : "lan-share-device"}
                       onClick={() => {
-                        if (device.id === selectedId && device.id !== boundDeviceId) {
-                          setSelectedId("");
+                        if (device.id === selectedId) {
+                          const onlyBound = devices.length === 1 && device.id === boundDeviceId;
+                          if (!onlyBound) {
+                            setSelectedId("");
+                          }
                         } else {
                           setSelectedId(device.id);
                         }
@@ -3066,8 +3069,8 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                         cursor: "pointer",
                         display: "flex",
                         flexDirection: "column",
-                        gap: 2,
-                        padding: "8px 90px 8px 10px",
+                        gap: 6,
+                        padding: "12px 96px 12px 14px",
                         textAlign: "left",
                         width: "100%",
                       }}
@@ -3151,7 +3154,12 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               value={draft}
             />
             <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12 }}>
-              <button disabled={sending || !selected || !draft.trim()} onClick={() => void send()} type="button">
+              <button
+                className="lan-share-primary"
+                disabled={sending || !selected || !draft.trim()}
+                onClick={() => void send()}
+                type="button"
+              >
                 {sending ? "发送中…" : "发送文本"}
               </button>
               <button onClick={() => void chooseFiles()} type="button">
@@ -3161,6 +3169,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                 选择文件夹…
               </button>
               <button
+                className="lan-share-primary"
                 disabled={!selected || pendingPaths.length === 0}
                 onClick={() => void sendPendingFiles()}
                 type="button"
@@ -3489,7 +3498,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             >
               <section
                 aria-modal="true"
-                className={`update-dialog ${noteClosing ? "closing" : ""}`}
+                className={`update-dialog lan-share-dialog ${noteClosing ? "closing" : ""}`}
                 onMouseDown={(event) => event.stopPropagation()}
                 role="dialog"
                 style={{ maxWidth: 420, width: "min(420px, 92vw)" }}
