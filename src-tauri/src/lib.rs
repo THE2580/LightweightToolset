@@ -520,6 +520,18 @@ fn lan_share_clean_temp() -> Result<usize, String> {
     lan_share::clean_temp_files()
 }
 
+/// 局域网互传：删除历史记录（`received` / `sent`）。
+#[tauri::command]
+fn lan_share_delete_history(kind: String, ids: Vec<String>) -> Result<(), String> {
+    lan_share::delete_history(&kind, ids)
+}
+
+/// 局域网互传：清空历史（`received` / `sent`）。
+#[tauri::command]
+fn lan_share_clear_history(kind: String) -> Result<(), String> {
+    lan_share::clear_history(&kind)
+}
+
 /// 局域网互传：用资源管理器打开接收目录。
 #[tauri::command]
 fn lan_share_open_received_dir() -> Result<(), String> {
@@ -2218,6 +2230,8 @@ pub fn run() {
             lan_share_set_bound_device,
             lan_share_set_clipboard_sync,
             lan_share_clean_temp,
+            lan_share_delete_history,
+            lan_share_clear_history,
             lan_share_open_received_dir,
             lan_share_open_latest_received,
             lan_share_set_device_note,

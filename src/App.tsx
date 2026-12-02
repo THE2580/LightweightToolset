@@ -22,16 +22,24 @@ import {
   ClipboardList,
   Copy,
   Crop,
+  File as FileIcon,
   FileText,
+  Film,
   Gauge,
+  FileArchive,
   FolderOpen,
   GripVertical,
+  History as HistoryIcon,
   Home,
+  Image as ImageIcon,
   Info,
   Keyboard,
+  Link,
+  Link2Off,
   Maximize2,
   Minus,
   Monitor,
+  Music,
   MousePointer2,
   Moon,
   Pause,
@@ -46,6 +54,7 @@ import {
   Scissors,
   Search,
   Settings,
+  Smartphone,
   Sun,
   Terminal,
   FlaskConical,
@@ -1212,7 +1221,7 @@ function App() {
               />
             </div>
           ) : activeTool ? (
-            <div className="page-enter" key={activeTool.id}><ToolPage appHotkeys={snapshot?.appHotkeys ?? []} settings={settings} setSnapshot={setSnapshot} tool={activeTool} tools={tools} updateSettings={updateSettings} /></div>
+            <div className="page-enter" key={activeTool.id}><ToolPage appHotkeys={snapshot?.appHotkeys ?? []} pushAppToast={pushAppToast} settings={settings} setSnapshot={setSnapshot} tool={activeTool} tools={tools} updateSettings={updateSettings} /></div>
           ) : null}
         </main>
       </div>
@@ -2419,8 +2428,9 @@ function ShortcutTipAppearancePanel({
   );
 }
 
-function ToolPage({ appHotkeys, settings, setSnapshot, tool, tools, updateSettings }: {
+function ToolPage({ appHotkeys, pushAppToast, settings, setSnapshot, tool, tools, updateSettings }: {
   appHotkeys: Tool[];
+  pushAppToast: (text: string) => void;
   settings?: AppSettings;
   setSnapshot: React.Dispatch<React.SetStateAction<AppSnapshot | null>>;
   tool: Tool;
@@ -2449,7 +2459,7 @@ function ToolPage({ appHotkeys, settings, setSnapshot, tool, tools, updateSettin
     return <WindowPinnerToolPage appHotkeys={appHotkeys} setAppSnapshot={setSnapshot} tool={tool} tools={tools} />;
   }
   if (tool.id === "lan_share") {
-    return <LanShareToolPage tool={tool} />;
+    return <LanShareToolPage pushAppToast={pushAppToast} tool={tool} />;
   }
 
   return (
@@ -2497,12 +2507,33 @@ type LanShareSnapshot = {
   inbox: LanTextMessage[];
   transfer: LanTransferState | null;
   received: LanReceivedFile[];
+  sent: LanSentRecord[];
   boundDeviceId: string | null;
   clipboardSync: boolean;
   pin: string;
   receivedDir: string;
   pendingPin: { deviceId: string; deviceName: string } | null;
   error: string | null;
+};
+
+type LanSentEntry = {
+  name: string;
+  size: number;
+  isDir: boolean;
+  top: boolean;
+};
+
+type LanSentRecord = {
+  id: string;
+  kind: string;
+  name: string;
+  size: number;
+  targetId: string;
+  targetName: string;
+  sentAtMs: number;
+  ok: boolean;
+  error: string;
+  entries: LanSentEntry[];
 };
 
 type LanTransferState = {
@@ -2563,12 +2594,19 @@ function formatDuration(ms: number): string {
 }
 
 /** 局域网互传 · 最简期：只展示扫描结果，传输能力后续接入。 */
-function LanShareToolPage({ tool }: { tool: Tool }) {
+function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string) => void; tool: Tool }) {
   const [snapshot, setSnapshot] = useState<LanShareSnapshot | null>(null);
+  const [lanDialog, setLanDialog] = useState<"history" | "settings" | null>(null);
+  const [lanDialogClosing, setLanDialogClosing] = useState(false);
+  const [historyTab, setHistoryTab] = useState<"received" | "sent">("received");
+  const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
+  const [expandedSentId, setExpandedSentId] = useState<string | null>(null);
+  const [noteDevice, setNoteDevice] = useState<LanShareDevice | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteClosing, setNoteClosing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
   const [boundDeviceId, setBoundDeviceId] = useState<string>("");
   const [pinDraft, setPinDraft] = useState<string>("");
@@ -2604,9 +2642,112 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
   }, [tool.enabled]);
 
   const devices = snapshot?.devices ?? [];
-  const inbox = snapshot?.inbox ?? [];
   const transfer = snapshot?.transfer ?? null;
   const received = snapshot?.received ?? [];
+  const sentFiles = (snapshot?.sent ?? []).filter((record) => record.kind === "file");
+
+  const closeLanDialog = () => {
+    setLanDialogClosing(true);
+    window.setTimeout(() => {
+      setLanDialog(null);
+      setLanDialogClosing(false);
+    }, 170);
+  };
+
+  const fileIconFor = (name: string) => {
+    const ext = name.split(".").pop()?.toLowerCase() ?? "";
+    if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic"].includes(ext)) {
+      return <ImageIcon size={13} />;
+    }
+    if (["mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v"].includes(ext)) {
+      return <Film size={13} />;
+    }
+    if (["mp3", "wav", "flac", "aac", "ogg", "m4a"].includes(ext)) {
+      return <Music size={13} />;
+    }
+    if (["zip", "rar", "7z", "tar", "gz", "bz2", "xz"].includes(ext)) {
+      return <FileArchive size={13} />;
+    }
+    if (
+      [
+        "txt", "md", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv",
+        "json", "xml", "html", "css", "js", "ts", "tsx", "rs", "py", "java", "c", "cpp", "h",
+      ].includes(ext)
+    ) {
+      return <FileText size={13} />;
+    }
+    return <FileIcon size={13} />;
+  };
+
+  const receivedKey = (file: LanReceivedFile) => `${file.name}|${file.receivedAtMs}`;
+
+  const toggleHistorySelection = (id: string) => {
+    setSelectedHistory((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  };
+
+  const deleteSelectedHistory = async () => {
+    if (selectedHistory.length === 0) {
+      return;
+    }
+    try {
+      await invoke("lan_share_delete_history", { ids: selectedHistory, kind: historyTab });
+      setSelectedHistory([]);
+      pushAppToast("已删除选中记录");
+    } catch (error) {
+      pushAppToast(`删除失败：${String(error)}`);
+    }
+  };
+
+  const clearHistory = async () => {
+    try {
+      await invoke("lan_share_clear_history", { kind: historyTab });
+      setSelectedHistory([]);
+      pushAppToast("已清空");
+    } catch (error) {
+      pushAppToast(`清空失败：${String(error)}`);
+    }
+  };
+
+  const closeNoteDialog = () => {
+    setNoteClosing(true);
+    window.setTimeout(() => {
+      setNoteDevice(null);
+      setNoteClosing(false);
+    }, 170);
+  };
+
+  const saveDeviceNote = async () => {
+    const device = noteDevice;
+    if (!device) {
+      return;
+    }
+    const note = noteDraft.trim();
+    closeNoteDialog();
+    try {
+      await invoke("lan_share_set_device_note", { deviceId: device.id, note });
+      pushAppToast(note ? "备注已保存" : "备注已清除");
+    } catch (error) {
+      pushAppToast(`设置备注失败：${String(error)}`);
+    }
+  };
+
+  // 展开的发送明细点击外部自动折叠。
+  useEffect(() => {
+    if (!expandedSentId) {
+      return;
+    }
+    const onPointerDown = (event: globalThis.MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(`[data-sent-id="${expandedSentId}"]`)) {
+        return;
+      }
+      setExpandedSentId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [expandedSentId]);
   const selected = devices.find((device) => device.id === selectedId) ?? null;
 
   // 选中的设备离线后清掉选择，避免对着一个不存在的设备发送。
@@ -2620,7 +2761,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
   useEffect(() => {
     const pending = Boolean(snapshot?.pendingPin);
     if (pinWasPendingRef.current && !pending && transfer?.active) {
-      setNotice("PIN 校验成功，开始接收");
+      pushAppToast("PIN 校验成功，开始接收");
     }
     pinWasPendingRef.current = pending;
   }, [snapshot?.pendingPin, transfer?.active]);
@@ -2634,7 +2775,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       (transfer.doneBytes ?? 0) > 0
     ) {
       pinSendConfirmedRef.current = true;
-      setNotice("PIN 校验成功，开始发送");
+      pushAppToast("PIN 校验成功，开始发送");
     }
   }, [transfer?.active, transfer?.doneBytes]);
 
@@ -2667,9 +2808,9 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     }
     if (transferWasActiveRef.current && !transfer.active) {
       if (transfer.error) {
-        setNotice(`传输失败：${transfer.error}`);
+        pushAppToast(`传输失败：${transfer.error}`);
       } else {
-        setNotice(
+        pushAppToast(
           `${transfer.direction === "send" ? "已发送" : "已接收"} ${transfer.fileName}（用时 ${formatDuration(transfer.elapsedMs)} · 平均 ${formatSpeed(transfer.speedBps)}）`,
         );
       }
@@ -2679,20 +2820,20 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
 
   const send = async () => {
     if (!selected) {
-      setNotice("请先在上方选择一台在线设备");
+      pushAppToast("请先在上方选择一台在线设备");
       return;
     }
     if (!draft.trim()) {
-      setNotice("文本为空");
+      pushAppToast("文本为空");
       return;
     }
     setSending(true);
     try {
       await invoke("lan_share_send_text", { deviceId: selected.id, text: draft });
       setDraft("");
-      setNotice(`已发送给 ${selected.name}`);
+      pushAppToast(`已发送给 ${selected.name}`);
     } catch (error) {
-      setNotice(`发送失败：${String(error)}`);
+      pushAppToast(`发送失败：${String(error)}`);
     } finally {
       setSending(false);
     }
@@ -2703,7 +2844,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       return;
     }
     setPendingPaths((current) => Array.from(new Set([...current, ...paths])));
-    setNotice(`已添加到待发送（${paths.length} 项）`);
+    pushAppToast(`已添加到待发送（${paths.length} 项）`);
   };
 
   const chooseFiles = async () => {
@@ -2714,7 +2855,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       }
       addPaths(Array.isArray(picked) ? picked : [picked]);
     } catch (error) {
-      setNotice(`选择文件失败：${String(error)}`);
+      pushAppToast(`选择文件失败：${String(error)}`);
     }
   };
 
@@ -2726,17 +2867,17 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       }
       addPaths([picked]);
     } catch (error) {
-      setNotice(`选择文件夹失败：${String(error)}`);
+      pushAppToast(`选择文件夹失败：${String(error)}`);
     }
   };
 
   const sendPendingFiles = async () => {
     if (!selected) {
-      setNotice("请先在上方选择一台在线设备");
+      pushAppToast("请先在上方选择一台在线设备");
       return;
     }
     if (pendingPaths.length === 0) {
-      setNotice("请先选择要发送的文件或文件夹");
+      pushAppToast("请先选择要发送的文件或文件夹");
       return;
     }
     try {
@@ -2745,13 +2886,13 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       if (needsPin) {
         pinSendPendingRef.current = true;
         pinSendConfirmedRef.current = false;
-        setNotice(`已向 ${selected.name} 发起传输，等待对方确认 PIN…`);
+        pushAppToast(`已向 ${selected.name} 发起传输，等待对方确认 PIN…`);
       } else {
-        setNotice(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
+        pushAppToast(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
       }
       setPendingPaths([]);
     } catch (error) {
-      setNotice(`发送文件失败：${String(error)}`);
+      pushAppToast(`发送文件失败：${String(error)}`);
     }
   };
 
@@ -2786,27 +2927,27 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     try {
       await invoke("lan_share_set_bound_device", { deviceId: next });
       setBoundDeviceId(next ?? "");
-      setNotice(next ? "已绑定该设备，之后会自动预选" : "已取消绑定");
+      pushAppToast(next ? "已绑定该设备，之后会自动预选" : "已取消绑定");
     } catch (error) {
-      setNotice(`绑定失败：${String(error)}`);
+      pushAppToast(`绑定失败：${String(error)}`);
     }
   };
 
   const toggleClipboardSync = async (enabled: boolean) => {
     try {
       await invoke("lan_share_set_clipboard_sync", { enabled });
-      setNotice(enabled ? "剪贴板自动同步已开启（仅绑定设备）" : "剪贴板自动同步已关闭");
+      pushAppToast(enabled ? "剪贴板自动同步已开启（仅绑定设备）" : "剪贴板自动同步已关闭");
     } catch (error) {
-      setNotice(`设置失败：${String(error)}`);
+      pushAppToast(`设置失败：${String(error)}`);
     }
   };
 
   const cleanTempFiles = async () => {
     try {
       const removed = await invoke<number>("lan_share_clean_temp");
-      setNotice(`已清理 ${removed} 个临时文件`);
+      pushAppToast(`已清理 ${removed} 个临时文件`);
     } catch (error) {
-      setNotice(`清理失败：${String(error)}`);
+      pushAppToast(`清理失败：${String(error)}`);
     }
   };
 
@@ -2814,7 +2955,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     try {
       await invoke("lan_share_open_received_dir");
     } catch (error) {
-      setNotice(`打开失败：${String(error)}`);
+      pushAppToast(`打开失败：${String(error)}`);
     }
   };
 
@@ -2822,29 +2963,21 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     try {
       await invoke("lan_share_open_latest_received");
     } catch (error) {
-      setNotice(String(error));
+      pushAppToast(String(error));
     }
   };
 
-  const editDeviceNote = async (device: LanShareDevice) => {
-    const next = window.prompt(`给 ${device.name} 设置备注（留空清除）`, device.note || "");
-    if (next === null) {
-      return;
-    }
-    try {
-      await invoke("lan_share_set_device_note", { deviceId: device.id, note: next });
-      setNotice(next.trim() ? "备注已保存" : "备注已清除");
-    } catch (error) {
-      setNotice(`设置备注失败：${String(error)}`);
-    }
+  const editDeviceNote = (device: LanShareDevice) => {
+    setNoteDraft(device.note || "");
+    setNoteDevice(device);
   };
 
   const savePin = async () => {
     try {
       await invoke("lan_share_set_pin", { pin: pinDraft });
-      setNotice(pinDraft.trim() ? "本机 PIN 已保存" : "已停用接收确认");
+      pushAppToast(pinDraft.trim() ? "本机 PIN 已保存" : "已停用接收确认");
     } catch (error) {
-      setNotice(`保存 PIN 失败：${String(error)}`);
+      pushAppToast(`保存 PIN 失败：${String(error)}`);
     }
   };
 
@@ -2854,7 +2987,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       setPinInput("");
       setPinEmptyCount(0);
     } catch (error) {
-      setNotice(`拒绝失败：${String(error)}`);
+      pushAppToast(`拒绝失败：${String(error)}`);
     }
   };
 
@@ -2867,7 +3000,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
         await rejectPin("连续 3 次未输入，已拒绝接收");
         return;
       }
-      setNotice(`请输入 PIN（再空 ${3 - next} 次将拒绝接收）`);
+      pushAppToast(`请输入 PIN（再空 ${3 - next} 次将拒绝接收）`);
       return;
     }
     try {
@@ -2875,41 +3008,39 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       setPinInput("");
       setPinEmptyCount(0);
     } catch (error) {
-      setNotice(`提交 PIN 失败：${String(error)}`);
-    }
-  };
-
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice("已复制到剪贴板");
-    } catch {
-      setNotice("复制失败，请手动选中文本");
-    }
-  };
-
-  const clearInbox = async () => {
-    try {
-      await invoke("lan_share_clear_inbox");
-      setNotice("已清空接收箱");
-    } catch (error) {
-      setNotice(`清空失败：${String(error)}`);
+      pushAppToast(`提交 PIN 失败：${String(error)}`);
     }
   };
 
   return (
-    <section className="tool-page">
-      <h1>{tool.name}</h1>
-      <p>{tool.description}</p>
-      <div className="tool-page-status">
-        <span className={tool.workerRunning ? "state-running" : "state-stopped"}>
-          {tool.workerRunning ? "扫描中" : "未开启（在上方启用后开始扫描）"}
-        </span>
+    <section className="tool-page lan-share-page">
+      <div style={{ alignItems: "flex-start", display: "flex", gap: 12, justifyContent: "space-between" }}>
+        <h1>{tool.name}</h1>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button
+            aria-label="文件传输历史"
+            className="lan-share-icon-button"
+            onClick={() => setLanDialog("history")}
+            title="文件传输历史"
+            type="button"
+          >
+            <HistoryIcon size={16} />
+          </button>
+          <button
+            aria-label="设置"
+            className="lan-share-icon-button"
+            onClick={() => setLanDialog("settings")}
+            title="设置"
+            type="button"
+          >
+            <Settings size={16} />
+          </button>
+        </div>
       </div>
       {snapshot && snapshot.running ? (
         <>
           <p className="lan-share-self">
-            本机：{snapshot.selfName} · {snapshot.localIps.join(" / ")}
+            扫描中 · 本机：{snapshot.selfName} · {snapshot.localIps.join(" / ")}
           </p>
 
           <h2>在线设备（{devices.length}）</h2>
@@ -2918,66 +3049,67 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
           ) : (
             <ul className="lan-share-devices" style={{ listStyle: "none", margin: 0, padding: 0 }}>
               {devices.map((device) => (
-                <li key={device.id} style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                  <button
-                    className={device.id === selectedId ? "lan-share-device is-selected" : "lan-share-device"}
-                    onClick={() => {
-                      setSelectedId(device.id);
-                      setNotice(null);
-                    }}
-                    style={{
-                      alignItems: "flex-start",
-                      background: device.id === selectedId ? "rgba(48, 180, 255, 0.12)" : "transparent",
-                      border: device.id === selectedId ? "1px solid #30b4ff" : "1px solid #d8d8d8",
-                      borderRadius: 6,
-                      cursor: "pointer",
-                      display: "flex",
-                      flex: 1,
-                      flexDirection: "column",
-                      gap: 2,
-                      padding: "8px 10px",
-                      textAlign: "left",
-                    }}
-                    type="button"
-                  >
-                    <strong>
-                      {device.note || device.name}
-                      {boundDeviceId === device.id ? " ★" : ""}
-                    </strong>
-                    <span>
-                      {device.note ? `${device.name} · ` : ""}
-                      {device.os} · {device.ip}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => void editDeviceNote(device)}
-                    style={{ borderRadius: 6, padding: "0 10px" }}
-                    type="button"
-                  >
-                    备注
-                  </button>
-                  <button
-                    onClick={() => void toggleBind(device.id)}
-                    style={{ borderRadius: 6, padding: "0 10px" }}
-                    type="button"
-                  >
-                    {boundDeviceId === device.id ? "取消绑定" : "绑定"}
-                  </button>
+                <li key={device.id} style={{ marginBottom: 6 }}>
+                  <div className="lan-share-device-card">
+                    <button
+                      className={device.id === selectedId ? "lan-share-device is-selected" : "lan-share-device"}
+                      onClick={() => {
+                        if (device.id === selectedId && device.id !== boundDeviceId) {
+                          setSelectedId("");
+                        } else {
+                          setSelectedId(device.id);
+                        }
+                      }}
+                      style={{
+                        alignItems: "flex-start",
+                        borderRadius: 6,
+                        cursor: "pointer",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                        padding: "8px 90px 8px 10px",
+                        textAlign: "left",
+                        width: "100%",
+                      }}
+                      type="button"
+                    >
+                      <strong style={{ alignItems: "center", display: "flex", gap: 6 }}>
+                        {device.os === "android" ? <Smartphone size={14} /> : <Monitor size={14} />}
+                        <span>{device.name}</span>
+                        {device.note ? <span className="lan-share-note-tag">{device.note}</span> : null}
+                        {boundDeviceId === device.id ? " ★" : ""}
+                      </strong>
+                      <span>
+                        {device.os} · {device.ip}
+                      </span>
+                    </button>
+                    <div className="lan-share-device-actions">
+                      <button
+                        aria-label="备注"
+                        className="lan-share-icon-button"
+                        onClick={() => void editDeviceNote(device)}
+                        title="备注"
+                        type="button"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        aria-label={boundDeviceId === device.id ? "取消绑定" : "绑定"}
+                        className="lan-share-icon-button"
+                        onClick={() => void toggleBind(device.id)}
+                        title={boundDeviceId === device.id ? "取消绑定" : "绑定"}
+                        type="button"
+                      >
+                        {boundDeviceId === device.id ? <Link2Off size={14} /> : <Link size={14} />}
+                      </button>
+                    </div>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
 
-          <label style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
-            <input
-              checked={snapshot.clipboardSync}
-              onChange={(event) => void toggleClipboardSync(event.currentTarget.checked)}
-              type="checkbox"
-            />
-            <span style={{ color: "#666", fontSize: 12 }}>
-              自动同步剪贴板（仅对绑定设备，手机需在前台）
-            </span>
-          </label>
+          
 
           {snapshot.pendingPin ? (
             <div
@@ -3009,18 +3141,7 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
             </div>
           ) : null}
 
-          <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
-            <span style={{ color: "#666", fontSize: 12 }}>本机 PIN</span>
-            <input
-              onChange={(event) => setPinDraft(event.currentTarget.value)}
-              placeholder="留空表示不启用接收确认"
-              style={{ flex: 1 }}
-              value={pinDraft}
-            />
-            <button onClick={() => void savePin()} type="button">
-              保存
-            </button>
-          </div>
+          
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <textarea
@@ -3046,16 +3167,10 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
               >
                 发送文件（{pendingPaths.length}）
               </button>
-              <button onClick={() => void cleanTempFiles()} type="button">
-                清理临时文件
-              </button>
-              <button onClick={() => void openReceivedDir()} type="button">
-                打开接收目录
-              </button>
+              
               <button onClick={() => void openLatestReceived()} type="button">
                 打开最近收到的文件
               </button>
-              {notice ? <span className="lan-share-notice">{notice}</span> : null}
             </div>
             {pendingPaths.length > 0 ? (
               <div style={{ color: "#666", fontSize: 12, marginTop: 6 }}>
@@ -3109,71 +3224,316 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
             </div>
           ) : null}
 
-          <div style={{ alignItems: "center", display: "flex", gap: 12, marginTop: 18 }}>
-            <h2 style={{ margin: 0 }}>收到的文本（{inbox.length}）</h2>
-            {inbox.length > 0 ? (
-              <button onClick={() => void clearInbox()} type="button">清空</button>
-            ) : null}
-          </div>
-          {inbox.length === 0 ? (
-            <p>暂无。手机端发送的文本会出现在这里。</p>
-          ) : (
-            <ul className="lan-share-inbox" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-              {inbox
-                .slice()
-                .reverse()
-                .map((message) => (
-                  <li
-                    key={`${message.receivedAtMs}-${message.fromId}`}
-                    style={{ borderBottom: "1px solid #e6e6e6", padding: "8px 0" }}
-                  >
-                    <div style={{ color: "#888", fontSize: 12, marginBottom: 4 }}>
-                      {message.fromName || "未知设备"} ·{" "}
-                      {new Date(message.receivedAtMs).toLocaleTimeString()}
-                    </div>
-                    <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message.text}</pre>
-                    <button onClick={() => void copyText(message.text)} style={{ marginTop: 6 }} type="button">
-                      复制
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          )}
-
-          <div style={{ marginTop: 18 }}>
-            <h2 style={{ margin: "0 0 8px" }}>收到的文件（{received.length}）</h2>
-            {received.length === 0 ? (
-              <p>暂无。手机端发送的文件会出现在这里。</p>
-            ) : (
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {received
-                  .slice()
-                  .reverse()
-                  .map((file) => (
-                    <li
-                      key={`${file.receivedAtMs}-${file.name}`}
-                      style={{ borderBottom: "1px solid #e6e6e6", padding: "8px 0" }}
-                    >
-                      <div style={{ fontWeight: 600 }}>{file.name}</div>
-                      <div style={{ color: "#888", fontSize: 12, marginTop: 2 }}>
-                        {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
-                        {new Date(file.receivedAtMs).toLocaleTimeString()}
-                      </div>
-                      <div style={{ color: "#666", fontSize: 12, marginTop: 2, wordBreak: "break-all" }}>
-                        {file.path}
-                      </div>
-                      <button onClick={() => void copyText(file.path)} style={{ marginTop: 6 }} type="button">
-                        复制路径
-                      </button>
-                    </li>
-                  ))}
-              </ul>
-            )}
-          </div>
-
           {snapshot.error ? <p className="lan-share-error">错误：{snapshot.error}</p> : null}
         </>
       ) : null}
+      {lanDialog
+        ? createPortal(
+        <div
+          className={`dialog-backdrop ${lanDialogClosing ? "closing" : ""}`}
+          onMouseDown={closeLanDialog}
+          role="presentation"
+        >
+          <section
+            aria-modal="true"
+            className={`update-dialog lan-share-dialog ${lanDialog === "history" ? "lan-share-history-dialog" : ""} ${lanDialogClosing ? "closing" : ""}`}
+            onMouseDown={(event) => event.stopPropagation()}
+            role="dialog"
+            style={{
+              maxWidth: lanDialog === "settings" ? 480 : 640,
+              width: `min(${lanDialog === "settings" ? 480 : 640}px, 92vw)`,
+            }}
+          >
+            <header className="update-dialog-header">
+              <div className="update-dialog-icon">
+                {lanDialog === "history" ? <HistoryIcon size={16} /> : <Settings size={16} />}
+              </div>
+              <div>
+                <h2>{lanDialog === "history" ? "文件传输历史" : "设置"}</h2>
+                <p>{lanDialog === "history" ? "接收与发送的文件" : "剪贴板、PIN 与接收目录"}</p>
+              </div>
+              <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                {lanDialog === "history" ? (
+                  <SegmentedControl
+                    ariaLabel="历史类型"
+                    onChange={(value) => setHistoryTab(value)}
+                    options={[
+                      { value: "received" as const, label: "接收" },
+                      { value: "sent" as const, label: "发送" },
+                    ]}
+                    value={historyTab}
+                  />
+                ) : null}
+                <button aria-label="关闭" className="dialog-close-button" onClick={closeLanDialog} type="button">
+                  <X size={18} />
+                </button>
+              </div>
+            </header>
+            <div className="lan-share-dialog-body">
+              {lanDialog === "history" ? (
+                historyTab === "received" ? (
+                  <>
+                    <div style={{ alignItems: "center", display: "flex", gap: 12, justifyContent: "space-between" }}>
+                      <h2 style={{ margin: 0 }}>收到的文件（{received.length}）</h2>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button disabled={selectedHistory.length === 0} onClick={() => void deleteSelectedHistory()} type="button">
+                          删除选中
+                        </button>
+                        <button disabled={received.length === 0} onClick={() => void clearHistory()} type="button">
+                          清空
+                        </button>
+                      </div>
+                    </div>
+                    {received.length === 0 ? (
+                      <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 240 }}>
+                        暂无。手机端发送的文件会出现在这里。
+                      </div>
+                    ) : (
+                      <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                        {received
+                          .slice()
+                          .reverse()
+                          .map((file) => {
+                            const key = receivedKey(file);
+                            return (
+                              <li
+                                key={key}
+                                style={{ alignItems: "flex-start", borderBottom: "1px solid var(--soft-border)", display: "flex", gap: 8, padding: "8px 0" }}
+                              >
+                                <input
+                                  checked={selectedHistory.includes(key)}
+                                  onChange={() => toggleHistorySelection(key)}
+                                  style={{ marginTop: 3 }}
+                                  type="checkbox"
+                                />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ alignItems: "center", display: "flex", gap: 6, fontWeight: 600 }}>
+                                    {fileIconFor(file.name)}
+                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file.name}</span>
+                                  </div>
+                                  <div style={{ color: "var(--muted-text)", fontSize: 12, marginTop: 2 }}>
+                                    {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
+                                    {new Date(file.receivedAtMs).toLocaleTimeString()}
+                                  </div>
+                                  <div style={{ color: "var(--muted-text)", fontSize: 11, marginTop: 2, wordBreak: "break-all" }}>
+                                    {file.path}
+                                  </div>
+                                </div>
+                              </li>
+                            );
+                          })}
+                      </ul>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div style={{ alignItems: "center", display: "flex", gap: 12, justifyContent: "space-between" }}>
+                      <h2 style={{ margin: 0 }}>发送的文件（{sentFiles.length}）</h2>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button disabled={selectedHistory.length === 0} onClick={() => void deleteSelectedHistory()} type="button">
+                          删除选中
+                        </button>
+                        <button disabled={sentFiles.length === 0} onClick={() => void clearHistory()} type="button">
+                          清空
+                        </button>
+                      </div>
+                    </div>
+                    {sentFiles.length === 0 ? (
+                      <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 240 }}>
+                        暂无。你发送的文件会出现在这里。
+                      </div>
+                    ) : (
+                      <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                        {sentFiles
+                          .slice()
+                          .reverse()
+                          .map((record) => {
+                            const topDirs = record.entries.filter((entry) => entry.top && entry.isDir).length;
+                            const isFolder = topDirs > 0;
+                            const expanded = expandedSentId === record.id;
+                            return (
+                              <li
+                                data-sent-id={record.id}
+                                key={record.id}
+                                style={{ borderBottom: "1px solid var(--soft-border)", padding: "8px 0" }}
+                              >
+                                <div style={{ alignItems: "flex-start", display: "flex", gap: 8 }}>
+                                  <input
+                                    checked={selectedHistory.includes(record.id)}
+                                    onChange={() => toggleHistorySelection(record.id)}
+                                    style={{ marginTop: 3 }}
+                                    type="checkbox"
+                                  />
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <button
+                                      onClick={() => setExpandedSentId(expanded ? null : record.id)}
+                                      style={{
+                                        alignItems: "center",
+                                        background: "transparent",
+                                        border: 0,
+                                        color: "inherit",
+                                        cursor: "pointer",
+                                        display: "flex",
+                                        fontWeight: 600,
+                                        gap: 6,
+                                        padding: 0,
+                                        textAlign: "left",
+                                        width: "100%",
+                                      }}
+                                      type="button"
+                                    >
+                                      {isFolder ? <FolderOpen size={13} /> : fileIconFor(record.name)}
+                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                        {record.name}
+                                      </span>
+                                      <ChevronRight
+                                        size={13}
+                                        style={{
+                                          flex: "none",
+                                          marginLeft: "auto",
+                                          transform: expanded ? "rotate(90deg)" : "none",
+                                          transition: "transform 140ms ease",
+                                        }}
+                                      />
+                                    </button>
+                                    <div style={{ color: "var(--muted-text)", fontSize: 12, marginTop: 2 }}>
+                                      {formatBytes(record.size)} · 发给 {record.targetName} ·{" "}
+                                      {new Date(record.sentAtMs).toLocaleTimeString()}
+                                    </div>
+                                    {!record.ok ? (
+                                      <div style={{ color: "#d33", fontSize: 12, marginTop: 2 }}>失败：{record.error}</div>
+                                    ) : null}
+                                    {expanded ? (
+                                      <ul style={{ listStyle: "none", margin: "6px 0 0", padding: 0 }}>
+                                        {record.entries.map((entry) => (
+                                          <li
+                                            key={`${record.id}-${entry.name}`}
+                                            style={{
+                                              alignItems: "center",
+                                              color: "var(--muted-text)",
+                                              display: "flex",
+                                              fontSize: 12,
+                                              gap: 6,
+                                              padding: "3px 0",
+                                              paddingLeft: entry.top ? 0 : 14,
+                                            }}
+                                          >
+                                            {entry.isDir ? <FolderOpen size={12} /> : fileIconFor(entry.name)}
+                                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                              {entry.name}
+                                            </span>
+                                            <span style={{ flex: "none", marginLeft: "auto" }}>{formatBytes(entry.size)}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </li>
+                            );
+                          })}
+                      </ul>
+                    )}
+                  </>
+                )
+              ) : (
+                <>
+<label style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
+            <input
+              checked={snapshot?.clipboardSync ?? false}
+              onChange={(event) => void toggleClipboardSync(event.currentTarget.checked)}
+              type="checkbox"
+            />
+            <span style={{ color: "#666", fontSize: 12 }}>
+              自动同步剪贴板（仅对绑定设备，手机需在前台）
+            </span>
+          </label>
+
+<div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
+            <span style={{ color: "#666", fontSize: 12 }}>本机 PIN</span>
+            <input
+              onChange={(event) => setPinDraft(event.currentTarget.value)}
+              placeholder="留空表示不启用接收确认"
+              style={{ flex: 1 }}
+              value={pinDraft}
+            />
+            <button onClick={() => void savePin()} type="button">
+              保存
+            </button>
+          </div>
+
+<button onClick={() => void openLatestReceived()} type="button">
+                打开最近收到的文件
+              </button>
+              <button onClick={() => void cleanTempFiles()} type="button">
+                清理临时文件
+              </button>
+              <button onClick={() => void openReceivedDir()} type="button">
+                打开接收目录
+              </button>
+                </>
+              )}
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )
+        : null}
+
+      {noteDevice
+        ? createPortal(
+            <div
+              className={`dialog-backdrop ${noteClosing ? "closing" : ""}`}
+              onMouseDown={closeNoteDialog}
+              role="presentation"
+            >
+              <section
+                aria-modal="true"
+                className={`update-dialog ${noteClosing ? "closing" : ""}`}
+                onMouseDown={(event) => event.stopPropagation()}
+                role="dialog"
+                style={{ maxWidth: 420, width: "min(420px, 92vw)" }}
+              >
+                <header className="update-dialog-header">
+                  <div className="update-dialog-icon">
+                    <Pencil size={16} />
+                  </div>
+                  <div>
+                    <h2>设置备注</h2>
+                    <p>给 {noteDevice.name} 设置备注（留空清除）</p>
+                  </div>
+                  <button aria-label="关闭" className="dialog-close-button" onClick={closeNoteDialog} type="button">
+                    <X size={18} />
+                  </button>
+                </header>
+                <div className="lan-share-dialog-body">
+                  <input
+                    autoFocus
+                    className="lan-share-input"
+                    onChange={(event) => setNoteDraft(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void saveDeviceNote();
+                      }
+                    }}
+                    placeholder="备注名（留空清除）"
+                    value={noteDraft}
+                  />
+                </div>
+                <div className="update-dialog-actions">
+                  <button onClick={closeNoteDialog} type="button">
+                    取消
+                  </button>
+                  <button className="lan-share-primary" onClick={() => void saveDeviceNote()} type="button">
+                    确定
+                  </button>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

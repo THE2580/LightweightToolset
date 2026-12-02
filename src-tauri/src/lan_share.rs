@@ -17,7 +17,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -71,7 +71,7 @@ pub struct LanDevice {
     pub note: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanTextMessage {
     pub from_id: String,
@@ -125,7 +125,7 @@ impl TransferState {
 }
 
 /// 已接收的文件记录（仅本次运行内存保留）。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivedFile {
     pub name: String,
@@ -133,6 +133,164 @@ pub struct ReceivedFile {
     pub size: u64,
     pub from_name: String,
     pub received_at_ms: u128,
+}
+
+/// 本机发出的记录（文本或文件），用于「发送历史」。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentEntry {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub top: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentRecord {
+    /// 唯一 id（时间戳-名称），用于删除。
+    pub id: String,
+    /// `file`
+    pub kind: String,
+    pub name: String,
+    pub size: u64,
+    pub target_id: String,
+    pub target_name: String,
+    pub sent_at_ms: u128,
+    pub ok: bool,
+    pub error: String,
+    /// 批次明细（文件夹条目 isDir=true，文件夹内文件 top=false）。
+    #[serde(default)]
+    pub entries: Vec<SentEntry>,
+}
+
+/// 历史持久化文件（`lan_share/history.json`）。
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct HistoryFile {
+    inbox: Vec<LanTextMessage>,
+    received: Vec<ReceivedFile>,
+    sent: Vec<SentRecord>,
+}
+
+/// 每类历史最多保留条数。
+const HISTORY_LIMIT: usize = 200;
+
+static HISTORY_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+fn load_history(dir: &std::path::Path) -> HistoryFile {
+    fs::read(dir.join("history.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HistoryFile>(&bytes).ok())
+        .map(|mut file| {
+            truncate_history(&mut file.inbox, HISTORY_LIMIT);
+            truncate_history(&mut file.received, HISTORY_LIMIT);
+            truncate_history(&mut file.sent, HISTORY_LIMIT);
+            file
+        })
+        .unwrap_or_default()
+}
+
+fn truncate_history<T>(list: &mut Vec<T>, limit: usize) {
+    if list.len() > limit {
+        let overflow = list.len() - limit;
+        list.drain(0..overflow);
+    }
+}
+
+/// 把当前内存里的三类历史写回 `history.json`（先拷贝再写，避免长时间持锁）。
+fn persist_history() {
+    let data = {
+        let Ok(guard) = session().lock() else { return };
+        let Some(current) = guard.as_ref() else { return };
+        let inbox = current.inbox.lock().map(|list| list.clone()).unwrap_or_default();
+        let received = current.received.lock().map(|list| list.clone()).unwrap_or_default();
+        let sent = current.sent.lock().map(|list| list.clone()).unwrap_or_default();
+        HistoryFile { inbox, received, sent }
+    };
+    let Some(path) = HISTORY_PATH.get() else { return };
+    if let Ok(bytes) = serde_json::to_vec(&data) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+/// 记录一条发送历史并持久化。
+fn record_sent(
+    kind: &str,
+    name: &str,
+    size: u64,
+    target_id: &str,
+    target_name: &str,
+    ok: bool,
+    error: &str,
+    entries: Vec<SentEntry>,
+) {
+    let Ok(guard) = session().lock() else { return };
+    let Some(current) = guard.as_ref() else { return };
+    let sent_at_ms = now_ms();
+    if let Ok(mut list) = current.sent.lock() {
+        list.push(SentRecord {
+            id: format!("{sent_at_ms}-{name}"),
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            size,
+            target_id: target_id.to_owned(),
+            target_name: target_name.to_owned(),
+            sent_at_ms,
+            ok,
+            error: error.to_owned(),
+            entries,
+        });
+        truncate_history(&mut list, HISTORY_LIMIT);
+    }
+    drop(guard);
+    persist_history();
+}
+
+/// 历史记录删除（`received` / `sent`，按 id 或 `name|timestamp` 匹配）。
+pub fn delete_history(kind: &str, ids: Vec<String>) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    match kind {
+        "received" => {
+            if let Ok(mut list) = current.received.lock() {
+                list.retain(|file| {
+                    !ids.contains(&format!("{}|{}", file.name, file.received_at_ms))
+                });
+            }
+        }
+        "sent" => {
+            if let Ok(mut list) = current.sent.lock() {
+                list.retain(|record| !ids.contains(&record.id));
+            }
+        }
+        _ => return Err("未知的历史类型".to_owned()),
+    }
+    drop(guard);
+    persist_history();
+    Ok(())
+}
+
+/// 清空历史（`received` / `sent`）。
+pub fn clear_history(kind: &str) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    match kind {
+        "received" => {
+            if let Ok(mut list) = current.received.lock() {
+                list.clear();
+            }
+        }
+        "sent" => {
+            if let Ok(mut list) = current.sent.lock() {
+                list.clear();
+            }
+        }
+        _ => return Err("未知的历史类型".to_owned()),
+    }
+    drop(guard);
+    persist_history();
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,6 +304,8 @@ pub struct LanShareSnapshot {
     pub inbox: Vec<LanTextMessage>,
     pub transfer: Option<TransferState>,
     pub received: Vec<ReceivedFile>,
+    /// 发送历史（文本/文件）。
+    pub sent: Vec<SentRecord>,
     /// 绑定的设备 id（仅对绑定设备自动同步/自动发送）。
     pub bound_device_id: Option<String>,
     /// 剪贴板自动同步开关。
@@ -177,6 +337,7 @@ impl Default for LanShareSnapshot {
             inbox: Vec::new(),
             transfer: None,
             received: Vec::new(),
+            sent: Vec::new(),
             bound_device_id: None,
             clipboard_sync: false,
             pin: String::new(),
@@ -206,6 +367,7 @@ struct Session {
     inbox: Arc<Mutex<Vec<LanTextMessage>>>,
     transfer: Arc<Mutex<Option<TransferState>>>,
     received: Arc<Mutex<Vec<ReceivedFile>>>,
+    sent: Arc<Mutex<Vec<SentRecord>>>,
     received_dir: std::path::PathBuf,
     storage_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
@@ -418,6 +580,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let inbox: Arc<Mutex<Vec<LanTextMessage>>> = Arc::new(Mutex::new(Vec::new()));
     let transfer: Arc<Mutex<Option<TransferState>>> = Arc::new(Mutex::new(None));
     let received: Arc<Mutex<Vec<ReceivedFile>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<SentRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let data_dir = storage_dir.join(DATA_DIR_NAME);
     migrate_legacy_layout(
         &storage_dir,
@@ -426,8 +589,19 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     );
     let received_dir = data_dir.join(RECEIVED_DIR_NAME);
     let _ = fs::create_dir_all(&received_dir);
+    let _ = HISTORY_PATH.set(data_dir.join("history.json"));
+    let history = load_history(&data_dir);
     let stop = Arc::new(AtomicBool::new(false));
     let settings = Arc::new(Mutex::new(load_settings(&data_dir)));
+    if let Ok(mut list) = inbox.lock() {
+        *list = history.inbox;
+    }
+    if let Ok(mut list) = received.lock() {
+        *list = history.received;
+    }
+    if let Ok(mut list) = sent.lock() {
+        *list = history.sent;
+    }
     let bound_device_id = Arc::new(Mutex::new(
         settings.lock().ok().and_then(|value| value.bound_device_id.clone()),
     ));
@@ -535,6 +709,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         inbox,
         transfer,
         received,
+        sent,
         received_dir,
         storage_dir,
         data_dir,
@@ -973,6 +1148,7 @@ fn receive_text(
             list.drain(0..drop_count);
         }
     }
+    persist_history();
 
     let ack = ack_frame(true, "");
     let bytes = serde_json::to_vec(&ack).map_err(|error| error.to_string())?;
@@ -1036,6 +1212,7 @@ fn receive_file(
                     list.drain(0..drop_count);
                 }
             }
+            persist_history();
             finish_transfer(transfer, done);
             Ok(())
         }
@@ -1679,6 +1856,7 @@ fn receive_batch(
                 list.drain(0..drop_count);
             }
         }
+        persist_history();
     }
 
     if let Ok(mut slot) = transfer.lock() {
@@ -1915,13 +2093,14 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
     let sender_pin = pin_ctx.clone();
     let sender_name = name.clone();
     let sender_peer = peer_name.clone();
+    let sender_device = device_id.to_owned();
     let fail_transfer = Arc::clone(&transfer);
     let fail_name = name.clone();
     let fail_peer = peer_name;
     thread::Builder::new()
         .name("lan-share-send-file".to_owned())
         .spawn(move || {
-            if let Err(message) = do_send_file(
+            match do_send_file(
                 address,
                 &self_id,
                 &self_name,
@@ -1932,14 +2111,38 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
                 &sender_pin,
                 pin_required,
             ) {
-                set_transfer_error(
-                    &sender_transfer,
-                    "send",
-                    &sender_peer,
-                    &sender_name,
-                    size,
-                    &message,
-                );
+                Ok(()) => {
+                    record_sent(
+                        "file",
+                        &sender_name,
+                        size,
+                        &sender_device,
+                        &sender_peer,
+                        true,
+                        "",
+                        vec![SentEntry { name: sender_name.clone(), size, is_dir: false, top: true }],
+                    );
+                }
+                Err(message) => {
+                    set_transfer_error(
+                        &sender_transfer,
+                        "send",
+                        &sender_peer,
+                        &sender_name,
+                        size,
+                        &message,
+                    );
+                    record_sent(
+                        "file",
+                        &sender_name,
+                        size,
+                        &sender_device,
+                        &sender_peer,
+                        false,
+                        &message,
+                        vec![SentEntry { name: sender_name.clone(), size, is_dir: false, top: true }],
+                    );
+                }
             }
         })
         .map_err(move |error| {
@@ -2021,6 +2224,10 @@ struct SendEntry {
     abs_path: std::path::PathBuf,
     rel_path: String,
     size: u64,
+    /// 是否为用户直接选择的顶层项（目录内展开的文件为 false）。
+    top: bool,
+    /// 顶层项是否为文件夹。
+    is_dir: bool,
 }
 
 /// 把用户选的路径展开成文件清单：目录递归，保留相对结构；多选文件各自为一项。
@@ -2033,6 +2240,14 @@ fn collect_send_entries(paths: &[String]) -> Result<Vec<SendEntry>, String> {
                 .file_name()
                 .map(|value| value.to_string_lossy().to_string())
                 .unwrap_or_else(|| "folder".to_owned());
+            let dir_size = dir_total_size(&path);
+            entries.push(SendEntry {
+                abs_path: path.clone(),
+                rel_path: base.clone(),
+                size: dir_size,
+                top: true,
+                is_dir: true,
+            });
             collect_dir_entries(&path, &base, &mut entries)?;
         } else if path.is_file() {
             let size = std::fs::metadata(&path)
@@ -2046,6 +2261,8 @@ fn collect_send_entries(paths: &[String]) -> Result<Vec<SendEntry>, String> {
                 abs_path: path,
                 rel_path: name,
                 size,
+                top: true,
+                is_dir: false,
             });
         }
     }
@@ -2083,20 +2300,57 @@ fn collect_dir_entries(
                 abs_path: path,
                 rel_path: rel,
                 size,
+                top: false,
+                is_dir: false,
             });
         }
     }
     Ok(())
 }
 
+/// 目录总大小（仅用于历史展示的文件夹条目）。
+fn dir_total_size(dir: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    for entry in read.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total += dir_total_size(&path);
+        } else if let Ok(meta) = entry.metadata() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
 /// 向已发现设备发送一批文件（多文件或文件夹）；命令立即返回，进度走 snapshot。
 pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
     let entries = collect_send_entries(paths)?;
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
-    let label = if entries.len() == 1 {
-        entries[0].rel_path.clone()
+    let top_files = entries.iter().filter(|entry| entry.top && !entry.is_dir).count();
+    let top_dirs = entries.iter().filter(|entry| entry.top && entry.is_dir).count();
+    let label = if top_dirs == 0 {
+        if top_files == 1 {
+            entries
+                .iter()
+                .find(|entry| entry.top)
+                .map(|entry| entry.rel_path.clone())
+                .unwrap_or_else(|| "1 个文件".to_owned())
+        } else {
+            format!("{top_files} 个文件")
+        }
+    } else if top_files == 0 {
+        if top_dirs == 1 {
+            entries
+                .iter()
+                .find(|entry| entry.top && entry.is_dir)
+                .map(|entry| entry.rel_path.clone())
+                .unwrap_or_else(|| "1 个文件夹".to_owned())
+        } else {
+            format!("{top_dirs} 个文件夹")
+        }
     } else {
-        format!("{} 个文件", entries.len())
+        format!("{top_files} 个文件 {top_dirs} 个文件夹")
     };
 
     let (address, self_id, self_name, transfer, peer_name, pin_ctx, pin_required) = {
@@ -2137,13 +2391,14 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
     let sender_pin = pin_ctx.clone();
     let sender_peer = peer_name.clone();
     let sender_label = label.clone();
+    let sender_device = device_id.to_owned();
     let fail_transfer = Arc::clone(&transfer);
     let fail_peer = peer_name;
     let fail_label = label;
     thread::Builder::new()
         .name("lan-share-send-files".to_owned())
         .spawn(move || {
-            if let Err(message) = do_send_files(
+            match do_send_files(
                 address,
                 &self_id,
                 &self_name,
@@ -2152,14 +2407,56 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
                 &sender_pin,
                 pin_required,
             ) {
-                set_transfer_error(
-                    &sender_transfer,
-                    "send",
-                    &sender_peer,
-                    &sender_label,
-                    total,
-                    &message,
-                );
+                Ok(()) => {
+                    let history_entries: Vec<SentEntry> = entries
+                        .iter()
+                        .map(|entry| SentEntry {
+                            name: entry.rel_path.clone(),
+                            size: entry.size,
+                            is_dir: entry.is_dir,
+                            top: entry.top,
+                        })
+                        .collect();
+                    record_sent(
+                        "file",
+                        &sender_label,
+                        total,
+                        &sender_device,
+                        &sender_peer,
+                        true,
+                        "",
+                        history_entries,
+                    );
+                }
+                Err(message) => {
+                    set_transfer_error(
+                        &sender_transfer,
+                        "send",
+                        &sender_peer,
+                        &sender_label,
+                        total,
+                        &message,
+                    );
+                    let history_entries: Vec<SentEntry> = entries
+                        .iter()
+                        .map(|entry| SentEntry {
+                            name: entry.rel_path.clone(),
+                            size: entry.size,
+                            is_dir: entry.is_dir,
+                            top: entry.top,
+                        })
+                        .collect();
+                    record_sent(
+                        "file",
+                        &sender_label,
+                        total,
+                        &sender_device,
+                        &sender_peer,
+                        false,
+                        &message,
+                        history_entries,
+                    );
+                }
             }
         })
         .map_err(move |error| {
@@ -2279,6 +2576,7 @@ pub fn clear_inbox() {
             }
         }
     }
+    persist_history();
 }
 
 // ---- 剪贴板同步（仅绑定设备） ----
@@ -2645,6 +2943,7 @@ pub fn snapshot() -> LanShareSnapshot {
         .lock()
         .map(|list| list.clone())
         .unwrap_or_default();
+    let sent = current.sent.lock().map(|list| list.clone()).unwrap_or_default();
     let mut local_ips: Vec<String> = current
         .send_sockets
         .lock()
@@ -2671,6 +2970,7 @@ pub fn snapshot() -> LanShareSnapshot {
         inbox,
         transfer,
         received,
+        sent,
         bound_device_id,
         clipboard_sync: current.clipboard_sync.load(Ordering::Acquire),
         pin: current
