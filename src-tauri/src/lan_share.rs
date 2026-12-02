@@ -1005,7 +1005,7 @@ fn write_typed_frame(stream: &mut TcpStream, kind: u8, payload: &[u8]) -> Result
         .and_then(|_| stream.write_all(&[kind]))
         .and_then(|_| stream.write_all(payload))
         .and_then(|_| stream.flush())
-        .map_err(|error| format!("发送失败: {error}"))
+        .map_err(|error| friendly_io_error("发送", &error))
 }
 
 fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
@@ -1016,11 +1016,26 @@ fn write_data_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String
     write_typed_frame(stream, FRAME_DATA, payload)
 }
 
+/// 把底层 IO 错误转成用户能看懂的提示，而不是直接抛系统错误码。
+fn friendly_io_error(action: &str, error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+            format!("{action}失败: 等待对方响应超时")
+        }
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof => format!("{action}失败: 对方已断开连接"),
+        _ => format!("{action}失败: {error}"),
+    }
+}
+
 fn read_typed_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>), String> {
     let mut length_buffer = [0_u8; 4];
     stream
         .read_exact(&mut length_buffer)
-        .map_err(|error| format!("读取失败: {error}"))?;
+        .map_err(|error| friendly_io_error("读取", &error))?;
     let length = u32::from_be_bytes(length_buffer) as usize;
     if length == 0 || length > MAX_FRAME_BYTES + 1 {
         return Err("报文长度非法".to_owned());
@@ -1028,11 +1043,11 @@ fn read_typed_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>), String> {
     let mut kind = [0_u8; 1];
     stream
         .read_exact(&mut kind)
-        .map_err(|error| format!("读取失败: {error}"))?;
+        .map_err(|error| friendly_io_error("读取", &error))?;
     let mut payload = vec![0_u8; length - 1];
     stream
         .read_exact(&mut payload)
-        .map_err(|error| format!("读取失败: {error}"))?;
+        .map_err(|error| friendly_io_error("读取", &error))?;
     Ok((kind[0], payload))
 }
 
@@ -1435,6 +1450,8 @@ struct PendingPin {
 }
 
 const PIN_WAIT_SECONDS: u64 = 20;
+/// 发送方等待 PIN 回执的读超时（覆盖接收方 20 秒输入时间 + 余量）。
+const PIN_ACK_TIMEOUT_SECONDS: u64 = 25;
 
 /// PIN / 绑定相关的共享状态（接收线程与发送线程都要用）。
 #[derive(Clone)]
@@ -1491,6 +1508,43 @@ impl PinContext {
             cvar.notify_all();
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(PIN_WAIT_SECONDS);
+        // 等待输入期间探测对端是否断开：断开后立即结束等待并提示。
+        let stop_probe = Arc::new(AtomicBool::new(false));
+        if let Ok(mut probe) = stream.try_clone() {
+            let _ = probe.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let probe_pending = Arc::clone(&self.pending);
+            let probe_stop = Arc::clone(&stop_probe);
+            thread::spawn(move || {
+                let mut buffer = [0_u8; 1];
+                loop {
+                    if probe_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let disconnected = match probe.peek(&mut buffer) {
+                        Ok(0) => true,
+                        Ok(_) => false,
+                        Err(ref error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || error.kind() == std::io::ErrorKind::TimedOut =>
+                        {
+                            false
+                        }
+                        Err(_) => true,
+                    };
+                    if disconnected {
+                        if let Ok(mut slot) = probe_pending.0.lock() {
+                            if let Some(pending) = slot.as_mut() {
+                                pending.rejected = true;
+                                pending.reason = Some("对方已断开连接".to_owned());
+                            }
+                        }
+                        probe_pending.1.notify_all();
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
+        }
         let mut slot = lock.lock().map_err(|_| "PIN 状态不可用".to_owned())?;
         let outcome: Option<Option<String>> = loop {
             if let Some(pending) = slot.as_ref() {
@@ -1514,6 +1568,7 @@ impl PinContext {
         *slot = None;
         cvar.notify_all();
         drop(slot);
+        stop_probe.store(true, Ordering::Release);
         let pin = match outcome {
             Some(Some(value)) if !value.is_empty() => value,
             rejected => {
@@ -1550,6 +1605,19 @@ impl PinContext {
 
     /// 发送方：读取对端回执；若对端先发 PIN 帧则校验并回结果，再读真正的 ack。
     fn await_ack(&self, stream: &mut TcpStream, expected_kind: &str) -> Result<Frame, String> {
+        // PIN 等待期间接收方可能停在输入弹窗（最长 20 秒），这里放宽读超时。
+        let original = stream.read_timeout().ok().flatten();
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(
+            PIN_ACK_TIMEOUT_SECONDS,
+        )));
+        let result = self.await_ack_inner(stream, expected_kind);
+        if let Some(timeout) = original {
+            let _ = stream.set_read_timeout(Some(timeout));
+        }
+        result
+    }
+
+    fn await_ack_inner(&self, stream: &mut TcpStream, expected_kind: &str) -> Result<Frame, String> {
         let own_pin = self.own_pin();
         let mut payload = read_frame(stream)?;
         let mut reply = serde_json::from_slice::<Frame>(&payload)
