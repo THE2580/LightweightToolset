@@ -1,7 +1,7 @@
 # 项目背景
 
 - LightweightToolset 是旧版 LightweightWindowsToolset 的独立 Tauri 2 / Rust / React / TypeScript 路线；旧 Electron 项目只作稳定参考与迁移对照，新功能不回写旧项目。
-- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App，发现/文本/单多文件/文件夹/绑定设备/剪贴板同步/分类存储/清理）尚在开发中、未纳入发布，详见 `progress.md`。后续候选：快捷翻译、桌宠。
+- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App：发现/文本/单多文件/文件夹/绑定设备/剪贴板同步/分类存储/清理/PIN 确认/文件历史，支持 Wi-Fi、手机热点、USB 共享无网传输）功能与电脑端 UI 已完成，手机端 UI 进行中，尚未纳入发布，详见 `progress.md`。后续候选：快捷翻译、桌宠。
 - 当前稳定发布为 `v0.8.4`，发布提交 `5c3986d`，仓库 `https://github.com/THE2580/LightweightToolset`；用户已于 2026-11-27 安装该版本并在日常体验（安装目录 `D:\轻量化工具集\`）。
 
 # 协作环境
