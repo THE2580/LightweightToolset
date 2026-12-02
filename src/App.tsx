@@ -3294,10 +3294,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         >
           <section
             aria-modal="true"
-            className={`update-dialog lan-share-dialog ${lanDialog === "history" ? "lan-share-history-dialog" : ""} ${lanDialogClosing ? "closing" : ""}`}
+            className={`update-dialog lan-share-dialog ${lanDialog === "history" ? "lan-share-history-dialog" : ""} ${lanDialog === "settings" ? "lan-share-settings-dialog" : ""} ${lanDialogClosing ? "closing" : ""}`}
             onMouseDown={(event) => event.stopPropagation()}
             role="dialog"
             style={{
+              height: lanDialog === "settings" ? 320 : 560,
               maxWidth: lanDialog === "settings" ? 480 : 640,
               width: `min(${lanDialog === "settings" ? 480 : 640}px, 92vw)`,
             }}
@@ -3510,6 +3511,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
 <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
             <span style={{ color: "#666", fontSize: 12 }}>本机 PIN</span>
             <input
+              className="lan-share-input"
               onChange={(event) => setPinDraft(event.currentTarget.value)}
               placeholder="留空表示不启用接收确认"
               style={{ flex: 1 }}
@@ -3520,15 +3522,17 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             </button>
           </div>
 
-<button onClick={() => void openLatestReceived()} type="button">
+<div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <button onClick={() => void openLatestReceived()} style={{ height: 36 }} type="button">
                 打开最近收到的文件
               </button>
-              <button onClick={() => void cleanTempFiles()} type="button">
+              <button onClick={() => void cleanTempFiles()} style={{ height: 36 }} type="button">
                 清理临时文件
               </button>
-              <button onClick={() => void openReceivedDir()} type="button">
+              <button onClick={() => void openReceivedDir()} style={{ height: 36 }} type="button">
                 打开接收目录
               </button>
+            </div>
                 </>
               )}
             </div>
@@ -3550,7 +3554,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                 className={`update-dialog lan-share-dialog lan-share-pending-dialog ${pendingDialogClosing ? "closing" : ""}`}
                 onMouseDown={(event) => event.stopPropagation()}
                 role="dialog"
-                style={{ maxWidth: 560, width: "min(560px, 92vw)" }}
+                style={{ height: 380, maxWidth: 560, width: "min(560px, 92vw)" }}
               >
                 <header className="update-dialog-header">
                   <div className="update-dialog-icon">

@@ -931,6 +931,15 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
   max-height: none;
 }
 
+.lan-share-dialog.lan-share-settings-dialog {
+  display: flex;
+  flex-direction: column;
+}
+.lan-share-dialog.lan-share-settings-dialog .lan-share-dialog-body {
+  flex: 1;
+  max-height: none;
+}
+
 .lan-share-dialog.lan-share-history-dialog {
   display: flex;
   flex-direction: column;
