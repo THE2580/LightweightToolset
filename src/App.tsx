@@ -9,6 +9,7 @@ import packageJson from "../package.json";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject, WheelEvent as ReactWheelEvent } from "react";
 import {
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   Bell,
   BellOff,
@@ -488,6 +489,7 @@ const toolIcons = {
   timer: Clock,
   window_pinner: Pin,
   shortcut_tip: ShortcutTipIcon,
+  lan_share: ArrowLeftRight,
 };
 const HOTKEY_MODIFIERS = new Set(["CTRL", "CONTROL", "ALT", "SHIFT", "META", "SUPER", "CMD", "COMMAND"]);
 const TOAST_DURATION_MS = 2400;
@@ -3053,8 +3055,16 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
 
   return (
     <section className="tool-page lan-share-page">
-      <div style={{ alignItems: "flex-start", display: "flex", gap: 12, justifyContent: "space-between" }}>
-        <h1>{tool.name}</h1>
+      <header className="window-pinner-header">
+        <div className="window-pinner-heading">
+          <span className="window-pinner-title-icon">
+            <ArrowLeftRight size={18} />
+          </span>
+          <div>
+            <h1>{tool.name}</h1>
+            <p>{tool.description}</p>
+          </div>
+        </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button
             aria-label="文件传输历史"
@@ -3075,18 +3085,17 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             <Settings size={16} />
           </button>
         </div>
-      </div>
+      </header>
       {snapshot && snapshot.running ? (
         <>
+          <h2>在线设备（{devices.length}）</h2>
           <p className="lan-share-self">
             扫描中 · 本机：{snapshot.selfName} · {snapshot.localIps.join(" / ")}
           </p>
-
-          <h2>在线设备（{devices.length}）</h2>
           {devices.length === 0 ? (
             <p>暂未发现在线设备。请确认手机端「局域网互传」已打开并停留在前台。</p>
           ) : (
-            <ul className="lan-share-devices" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+            <ul className="lan-share-devices" style={{ listStyle: "none", margin: "8px 0 0", padding: 0 }}>
               {devices.map((device) => (
                 <li key={device.id} style={{ marginBottom: 8 }}>
                   <div className="lan-share-device-card">

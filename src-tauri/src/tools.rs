@@ -122,7 +122,7 @@ const TOOLS: [ToolDefinition; 8] = [
     ToolDefinition {
         id: "lan_share",
         name: "局域网互传",
-        description: "同一局域网内与手机互传文本与文件（当前阶段：设备扫描）",
+        description: "通过局域网与手机互传文本、文件和文件夹（支持手机热点、USB 共享等无网环境）",
         default_hotkey: None,
         default_enabled: false,
         implemented: true,

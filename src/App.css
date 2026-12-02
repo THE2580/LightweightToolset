@@ -777,6 +777,16 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
 
 
 
+.lan-share-page h2 {
+  margin: 20px 0 6px;
+  font-size: 15px;
+}
+.lan-share-page .lan-share-self {
+  margin: 0 0 10px;
+  color: var(--muted-text);
+  font-size: 11px;
+}
+
 .lan-share-page button.lan-share-device {
   background: var(--panel-bg);
   border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
