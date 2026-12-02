@@ -2515,7 +2515,21 @@ type LanShareSnapshot = {
   pin: string;
   receivedDir: string;
   pendingPin: { deviceId: string; deviceName: string } | null;
+  lastPinResult: string | null;
   error: string | null;
+};
+
+type LanShareEvent = {
+  kind: string;
+  active?: boolean;
+  direction?: string;
+  fileName?: string;
+  doneBytes?: number;
+  totalBytes?: number;
+  elapsedMs?: number;
+  speedBps?: number;
+  error?: string;
+  result?: string;
 };
 
 type LanSentEntry = {
@@ -2607,6 +2621,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const transferHideTimer = useRef<number | null>(null);
   const [pendingDialog, setPendingDialog] = useState(false);
   const [pendingDialogClosing, setPendingDialogClosing] = useState(false);
+  const [pinDialogVisible, setPinDialogVisible] = useState(false);
+  const [pinDialogClosing, setPinDialogClosing] = useState(false);
+  const [pinDialogDevice, setPinDialogDevice] = useState("");
+  const [pinCountdown, setPinCountdown] = useState(20);
+  const pinDialogWasPendingRef = useRef(false);
   const [noteDevice, setNoteDevice] = useState<LanShareDevice | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [noteClosing, setNoteClosing] = useState(false);
@@ -2618,10 +2637,8 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [pinDraft, setPinDraft] = useState<string>("");
   const [pinInput, setPinInput] = useState<string>("");
   const [pinEmptyCount, setPinEmptyCount] = useState(0);
-  const pinWasPendingRef = useRef(false);
   const pinSendPendingRef = useRef(false);
   const pinSendConfirmedRef = useRef(false);
-  const transferWasActiveRef = useRef(false);
 
   useEffect(() => {
     if (!tool.enabled) {
@@ -2728,15 +2745,12 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     if (!transfer) {
       return;
     }
-    if (transfer.active) {
-      if (transferHideTimer.current) {
-        window.clearTimeout(transferHideTimer.current);
-        transferHideTimer.current = null;
-      }
-      setShowTransferBar(true);
-      return;
+    if (transferHideTimer.current) {
+      window.clearTimeout(transferHideTimer.current);
+      transferHideTimer.current = null;
     }
-    if (!showTransferBar) {
+    setShowTransferBar(true);
+    if (transfer.active) {
       return;
     }
     transferHideTimer.current = window.setTimeout(() => {
@@ -2749,7 +2763,42 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         transferHideTimer.current = null;
       }
     };
-  }, [transfer?.active, showTransferBar]);
+  }, [transfer?.active, transfer?.doneBytes, transfer?.totalBytes, transfer?.fileName]);
+
+  useEffect(() => {
+    const pending = Boolean(snapshot?.pendingPin);
+    if (pending && !pinDialogWasPendingRef.current) {
+      setPinDialogDevice(snapshot?.pendingPin?.deviceName ?? "");
+      setPinDialogClosing(false);
+      setPinDialogVisible(true);
+    }
+    if (!pending && pinDialogWasPendingRef.current) {
+      setPinDialogClosing(true);
+      window.setTimeout(() => {
+        setPinDialogVisible(false);
+        setPinDialogClosing(false);
+      }, 170);
+    }
+    pinDialogWasPendingRef.current = pending;
+  }, [snapshot?.pendingPin]);
+
+  useEffect(() => {
+    if (snapshot?.error) {
+      pushAppToast(snapshot.error);
+    }
+  }, [snapshot?.error]);
+
+  // PIN 弹窗倒计时（与后端 20 秒等待一致）。
+  useEffect(() => {
+    if (!pinDialogVisible || pinDialogClosing) {
+      return;
+    }
+    setPinCountdown(20);
+    const timer = window.setInterval(() => {
+      setPinCountdown((current) => (current > 0 ? current - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pinDialogVisible, pinDialogClosing]);
 
   const closeNoteDialog = () => {
     setNoteClosing(true);
@@ -2798,15 +2847,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     }
   }, [devices, selectedId]);
 
-  // 接收端：PIN 提示消失且传输开始 → 校验成功。
-  useEffect(() => {
-    const pending = Boolean(snapshot?.pendingPin);
-    if (pinWasPendingRef.current && !pending && transfer?.active) {
-      pushAppToast("PIN 校验成功，开始接收");
-    }
-    pinWasPendingRef.current = pending;
-  }, [snapshot?.pendingPin, transfer?.active]);
-
   // 发送端：需要 PIN 的传输在真正开始收数据时提示校验成功。
   useEffect(() => {
     if (
@@ -2831,6 +2871,40 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     setPinDraft(snapshot?.pin ?? "");
   }, [snapshot?.boundDeviceId, snapshot?.pin]);
 
+  // 后端事件：传输开始/结束、PIN 校验成功（避免 1 秒轮询错过快速传输）。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<LanShareEvent>("lan-share-event", ({ payload }) => {
+      if (payload.kind === "pin") {
+        if (payload.result === "ok") {
+          pushAppToast("PIN 校验成功，开始接收");
+        }
+        return;
+      }
+      if (payload.kind !== "transfer") {
+        return;
+      }
+      if (payload.active) {
+        setShowTransferBar(true);
+        return;
+      }
+      setShowTransferBar(true);
+      if (payload.error) {
+        pushAppToast(`传输失败：${payload.error}`);
+      } else if ((payload.totalBytes ?? 0) > 0) {
+        pushAppToast(
+          `已${payload.direction === "send" ? "发送" : "接收"} ${payload.fileName}（用时 ${formatDuration(payload.elapsedMs ?? 0)} · 平均 ${formatSpeed(payload.speedBps ?? 0)}）`,
+        );
+      }
+      window.setTimeout(() => setShowTransferBar(false), 8000);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [pushAppToast]);
+
   // 绑定设备在线时自动预选，省掉每次手动选设备。
   useEffect(() => {
     if (!boundDeviceId) {
@@ -2840,24 +2914,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       setSelectedId(boundDeviceId);
     }
   }, [boundDeviceId, devices, selectedId]);
-
-  // 传输从进行中变为结束时更新提示，避免界面一直停在“开始发送…”。
-  useEffect(() => {
-    if (!transfer) {
-      transferWasActiveRef.current = false;
-      return;
-    }
-    if (transferWasActiveRef.current && !transfer.active) {
-      if (transfer.error) {
-        pushAppToast(`传输失败：${transfer.error}`);
-      } else {
-        pushAppToast(
-          `${transfer.direction === "send" ? "已发送" : "已接收"} ${transfer.fileName}（用时 ${formatDuration(transfer.elapsedMs)} · 平均 ${formatSpeed(transfer.speedBps)}）`,
-        );
-      }
-    }
-    transferWasActiveRef.current = transfer.active;
-  }, [transfer]);
 
   const send = async () => {
     if (!selected) {
@@ -3162,38 +3218,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
 
           
 
-          {snapshot.pendingPin ? (
-            <div
-              style={{
-                background: "#fff7e6",
-                border: "1px solid #f5c26b",
-                borderRadius: 6,
-                marginTop: 8,
-                padding: 8,
-              }}
-            >
-              <div style={{ color: "#8a5a00", fontSize: 12 }}>
-                {snapshot.pendingPin.deviceName} 请求发送，需要输入对方 PIN
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
-                <input
-                  onChange={(event) => setPinInput(event.currentTarget.value)}
-                  placeholder="对方 PIN"
-                  style={{ flex: 1 }}
-                  value={pinInput}
-                />
-                <button onClick={() => void submitPin()} type="button">
-                  确认
-                </button>
-                <button onClick={() => void rejectPin()} type="button">
-                  拒绝
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          
-
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <textarea
               className="lan-share-textarea"
@@ -3282,7 +3306,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             </div>
           ) : null}
 
-          {snapshot.error ? <p className="lan-share-error">错误：{snapshot.error}</p> : null}
         </>
       ) : null}
       {lanDialog
@@ -3539,6 +3562,61 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         </div>,
         document.body,
       )
+        : null}
+
+      {pinDialogVisible
+        ? createPortal(
+            <div className={`dialog-backdrop ${pinDialogClosing ? "closing" : ""}`} role="presentation">
+              <section
+                aria-modal="true"
+                className={`update-dialog lan-share-dialog ${pinDialogClosing ? "closing" : ""}`}
+                onMouseDown={(event) => event.stopPropagation()}
+                role="dialog"
+                style={{ width: 440 }}
+              >
+                <header className="update-dialog-header">
+                  <div className="update-dialog-icon">
+                    <Pin size={16} />
+                  </div>
+                  <div>
+                    <h2>PIN 校验</h2>
+                    <p>
+                      {pinDialogDevice} 请求发送，需要输入对方 PIN（剩余 {pinCountdown} 秒）
+                    </p>
+                  </div>
+                </header>
+                <div className="lan-share-dialog-body">
+                  <input
+                    autoFocus
+                    className="lan-share-input"
+                    onChange={(event) => setPinInput(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void submitPin();
+                      }
+                    }}
+                    placeholder="对方 PIN"
+                    value={pinInput}
+                  />
+                </div>
+                <div className="update-dialog-actions">
+                  <button onClick={() => void rejectPin()} type="button">
+                    拒绝
+                  </button>
+                  <button
+                    className="lan-share-primary"
+                    disabled={pinCountdown === 0}
+                    onClick={() => void submitPin()}
+                    type="button"
+                  >
+                    确认
+                  </button>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )
         : null}
 
       {pendingDialog

@@ -24,7 +24,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
 
@@ -178,6 +178,28 @@ const HISTORY_LIMIT: usize = 200;
 
 static HISTORY_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+/// 向后端推送事件（前端监听 `lan-share-event`，避免轮询错过快速完成的传输）。
+fn emit_event(payload: serde_json::Value) {
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit("lan-share-event", payload);
+    }
+}
+
+fn transfer_event(state: &TransferState) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "transfer",
+        "active": state.active,
+        "direction": state.direction,
+        "fileName": state.file_name,
+        "doneBytes": state.done_bytes,
+        "totalBytes": state.total_bytes,
+        "elapsedMs": state.elapsed_ms,
+        "error": state.error.clone().unwrap_or_default(),
+    })
+}
+
 fn load_history(dir: &std::path::Path) -> HistoryFile {
     fs::read(dir.join("history.json"))
         .ok()
@@ -316,6 +338,8 @@ pub struct LanShareSnapshot {
     pub received_dir: String,
     /// 正在等待接收方输入 PIN 的请求。
     pub pending_pin: Option<PendingPinView>,
+    /// 最近一次 PIN 结果：`ok` / `rejected` / `timeout` / `wrong`。
+    pub last_pin_result: Option<String>,
     pub error: Option<String>,
 }
 
@@ -343,6 +367,7 @@ impl Default for LanShareSnapshot {
             pin: String::new(),
             received_dir: String::new(),
             pending_pin: None,
+            last_pin_result: None,
             error: None,
         }
     }
@@ -377,6 +402,7 @@ struct Session {
     skip_clipboard: Arc<Mutex<Option<String>>>,
     /// 等待接收方输入对方 PIN 的请求（设备 id、设备名、用户输入）。
     pending_pin: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)>,
+    last_pin_result: Arc<Mutex<Option<String>>>,
     send_sockets: Arc<Mutex<Vec<UdpSocket>>>,
     self_id: String,
     self_name: String,
@@ -590,6 +616,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let received_dir = data_dir.join(RECEIVED_DIR_NAME);
     let _ = fs::create_dir_all(&received_dir);
     let _ = HISTORY_PATH.set(data_dir.join("history.json"));
+    let _ = APP_HANDLE.set(app.clone());
     let history = load_history(&data_dir);
     let stop = Arc::new(AtomicBool::new(false));
     let settings = Arc::new(Mutex::new(load_settings(&data_dir)));
@@ -614,6 +641,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let skip_clipboard: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let pending_pin: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)> =
         Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+    let last_pin_result: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let packet = Packet {
         app: APP_TAG.to_owned(),
@@ -661,6 +689,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         pending: Arc::clone(&pending_pin),
         bound: Arc::clone(&bound_device_id),
         settings: Arc::clone(&settings),
+        last_result: Arc::clone(&last_pin_result),
     };
     let transfer_thread = thread::Builder::new()
         .name("lan-share-transfer".to_owned())
@@ -718,6 +747,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         clipboard_sync,
         skip_clipboard,
         pending_pin,
+        last_pin_result,
         send_sockets,
         self_id,
         self_name,
@@ -1290,6 +1320,9 @@ fn write_incoming_file(
 fn set_transfer(transfer: &Arc<Mutex<Option<TransferState>>>, state: TransferState) {
     if let Ok(mut slot) = transfer.lock() {
         *slot = Some(state);
+        if let Some(current) = slot.as_ref() {
+            emit_event(transfer_event(current));
+        }
     }
 }
 
@@ -1311,6 +1344,7 @@ fn finish_transfer(transfer: &Arc<Mutex<Option<TransferState>>>, done: u64) {
             state.done_bytes = done;
             state.error = None;
             update_transfer_rate(state);
+            emit_event(transfer_event(state));
         }
     }
 }
@@ -1400,7 +1434,7 @@ struct PendingPin {
     reason: Option<String>,
 }
 
-const PIN_WAIT_SECONDS: u64 = 60;
+const PIN_WAIT_SECONDS: u64 = 20;
 
 /// PIN / 绑定相关的共享状态（接收线程与发送线程都要用）。
 #[derive(Clone)]
@@ -1408,9 +1442,20 @@ struct PinContext {
     pending: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)>,
     bound: Arc<Mutex<Option<String>>>,
     settings: Arc<Mutex<LanShareSettings>>,
+    /// 最近一次 PIN 结果：`ok` / `rejected` / `timeout` / `wrong`。
+    last_result: Arc<Mutex<Option<String>>>,
 }
 
 impl PinContext {
+    fn set_last_result(&self, value: &str) {
+        if let Ok(mut slot) = self.last_result.lock() {
+            *slot = Some(value.to_owned());
+        }
+        if value == "ok" {
+            emit_event(serde_json::json!({ "kind": "pin", "result": "ok" }));
+        }
+    }
+
     fn is_bound(&self, device_id: &str) -> bool {
         self.bound
             .lock()
@@ -1477,6 +1522,7 @@ impl PinContext {
                 result.ok = false;
                 result.error = "对方未确认接收".to_owned();
                 let _ = write_frame(stream, &serde_json::to_vec(&result).unwrap_or_default());
+                self.set_last_result(if rejected.is_some() { "rejected" } else { "timeout" });
                 return Err(match rejected {
                     Some(None) => rejected_text.unwrap_or_else(|| "您已拒绝接收".to_owned()),
                     _ => "等待 PIN 超时".to_owned(),
@@ -1491,12 +1537,14 @@ impl PinContext {
         let result = serde_json::from_slice::<Frame>(&payload)
             .map_err(|error| format!("PIN 回执解析失败: {error}"))?;
         if result.kind != "pin_result" || !result.ok {
+            self.set_last_result("wrong");
             return Err(if result.error.is_empty() {
                 "PIN 错误".to_owned()
             } else {
                 result.error
             });
         }
+        self.set_last_result("ok");
         Ok(())
     }
 
@@ -1996,6 +2044,7 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
                 pending: Arc::clone(&current.pending_pin),
                 bound: Arc::clone(&current.bound_device_id),
                 settings: Arc::clone(&current.settings),
+                last_result: Arc::clone(&current.last_pin_result),
             },
         )
     };
@@ -2070,6 +2119,7 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
             pending: Arc::clone(&current.pending_pin),
             bound: Arc::clone(&current.bound_device_id),
             settings: Arc::clone(&current.settings),
+            last_result: Arc::clone(&current.last_pin_result),
         };
         let pin_required = pin_ctx.needs_pin(device_id);
         (
@@ -2368,6 +2418,7 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
             pending: Arc::clone(&current.pending_pin),
             bound: Arc::clone(&current.bound_device_id),
             settings: Arc::clone(&current.settings),
+            last_result: Arc::clone(&current.last_pin_result),
         };
         let pin_required = pin_ctx.needs_pin(device_id);
         (
@@ -2990,6 +3041,11 @@ pub fn snapshot() -> LanShareSnapshot {
                     device_name: pending.device_name.clone(),
                 })
             }),
+        last_pin_result: current
+            .last_pin_result
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone()),
         error,
     }
 }
