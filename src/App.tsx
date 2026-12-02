@@ -2601,6 +2601,8 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [historyTab, setHistoryTab] = useState<"received" | "sent">("received");
   const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
   const [expandedSentId, setExpandedSentId] = useState<string | null>(null);
+  const [showTransferBar, setShowTransferBar] = useState(false);
+  const transferHideTimer = useRef<number | null>(null);
   const [pendingDialog, setPendingDialog] = useState(false);
   const [pendingDialogClosing, setPendingDialogClosing] = useState(false);
   const [noteDevice, setNoteDevice] = useState<LanShareDevice | null>(null);
@@ -2719,6 +2721,33 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       setPendingDialogClosing(false);
     }, 170);
   };
+
+  useEffect(() => {
+    if (!transfer) {
+      return;
+    }
+    if (transfer.active) {
+      if (transferHideTimer.current) {
+        window.clearTimeout(transferHideTimer.current);
+        transferHideTimer.current = null;
+      }
+      setShowTransferBar(true);
+      return;
+    }
+    if (!showTransferBar) {
+      return;
+    }
+    transferHideTimer.current = window.setTimeout(() => {
+      setShowTransferBar(false);
+      transferHideTimer.current = null;
+    }, 8000);
+    return () => {
+      if (transferHideTimer.current) {
+        window.clearTimeout(transferHideTimer.current);
+        transferHideTimer.current = null;
+      }
+    };
+  }, [transfer?.active, showTransferBar]);
 
   const closeNoteDialog = () => {
     setNoteClosing(true);
@@ -3197,8 +3226,18 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             </div>
           </div>
 
-          {transfer ? (
-            <div style={{ marginTop: 14 }}>
+          {showTransferBar && transfer ? (
+            <div
+              style={{
+                background: "var(--panel-bg)",
+                borderTop: "1px solid var(--soft-border)",
+                bottom: 0,
+                marginTop: 14,
+                padding: "10px 0 6px",
+                position: "sticky",
+                zIndex: 5,
+              }}
+            >
               <div style={{ color: "#666", fontSize: 12, marginBottom: 4 }}>
                 {transfer.active
                   ? `${transfer.direction === "send" ? "发送" : "接收"}中：${transfer.currentFile || transfer.fileName}${
