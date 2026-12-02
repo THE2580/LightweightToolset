@@ -3298,9 +3298,9 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             onMouseDown={(event) => event.stopPropagation()}
             role="dialog"
             style={{
-              height: lanDialog === "settings" ? 320 : 560,
-              maxWidth: lanDialog === "settings" ? 480 : 640,
-              width: `min(${lanDialog === "settings" ? 480 : 640}px, 92vw)`,
+              height: lanDialog === "settings" ? 320 : 400,
+              maxWidth: lanDialog === "settings" ? 480 : 520,
+              width: `min(${lanDialog === "settings" ? 480 : 520}px, 92vw)`,
             }}
           >
             <header className="update-dialog-header">
@@ -3332,17 +3332,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               {lanDialog === "history" ? (
                 historyTab === "received" ? (
                   <>
-                    <div style={{ alignItems: "center", display: "flex", gap: 12, justifyContent: "space-between" }}>
-                      <h2 style={{ margin: 0 }}>收到的文件（{received.length}）</h2>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button disabled={selectedHistory.length === 0} onClick={() => void deleteSelectedHistory()} type="button">
-                          删除选中
-                        </button>
-                        <button disabled={received.length === 0} onClick={() => void clearHistory()} type="button">
-                          清空
-                        </button>
-                      </div>
-                    </div>
                     {received.length === 0 ? (
                       <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 240 }}>
                         暂无。手机端发送的文件会出现在这里。
@@ -3372,7 +3361,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                   </div>
                                   <div style={{ color: "var(--muted-text)", fontSize: 12, marginTop: 2 }}>
                                     {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
-                                    {new Date(file.receivedAtMs).toLocaleTimeString()}
+                                    {new Date(file.receivedAtMs).toLocaleString()}
                                   </div>
                                   <div style={{ color: "var(--muted-text)", fontSize: 11, marginTop: 2, wordBreak: "break-all" }}>
                                     {file.path}
@@ -3386,17 +3375,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                   </>
                 ) : (
                   <>
-                    <div style={{ alignItems: "center", display: "flex", gap: 12, justifyContent: "space-between" }}>
-                      <h2 style={{ margin: 0 }}>发送的文件（{sentFiles.length}）</h2>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button disabled={selectedHistory.length === 0} onClick={() => void deleteSelectedHistory()} type="button">
-                          删除选中
-                        </button>
-                        <button disabled={sentFiles.length === 0} onClick={() => void clearHistory()} type="button">
-                          清空
-                        </button>
-                      </div>
-                    </div>
                     {sentFiles.length === 0 ? (
                       <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 240 }}>
                         暂无。你发送的文件会出现在这里。
@@ -3408,8 +3386,9 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                           .reverse()
                           .map((record) => {
                             const topDirs = record.entries.filter((entry) => entry.top && entry.isDir).length;
-                            const isFolder = topDirs > 0;
-                            const expanded = expandedSentId === record.id;
+                            const topFiles = record.entries.filter((entry) => entry.top && !entry.isDir).length;
+                            const expandable = topDirs > 0 || topFiles > 1;
+                            const expanded = expandable && expandedSentId === record.id;
                             return (
                               <li
                                 data-sent-id={record.id}
@@ -3425,7 +3404,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                   />
                                   <div style={{ flex: 1, minWidth: 0 }}>
                                     <button
-                                      onClick={() => setExpandedSentId(expanded ? null : record.id)}
+                                      onClick={() => {
+                                        if (expandable) {
+                                          setExpandedSentId(expanded ? null : record.id);
+                                        }
+                                      }}
                                       style={{
                                         alignItems: "center",
                                         background: "transparent",
@@ -3441,23 +3424,25 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                       }}
                                       type="button"
                                     >
-                                      {isFolder ? <FolderOpen size={13} /> : fileIconFor(record.name)}
+                                      {expandable ? <FolderOpen size={13} /> : fileIconFor(record.name)}
                                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                         {record.name}
                                       </span>
-                                      <ChevronRight
-                                        size={13}
-                                        style={{
-                                          flex: "none",
-                                          marginLeft: "auto",
-                                          transform: expanded ? "rotate(90deg)" : "none",
-                                          transition: "transform 140ms ease",
-                                        }}
-                                      />
+                                      {expandable ? (
+                                        <ChevronRight
+                                          size={13}
+                                          style={{
+                                            flex: "none",
+                                            marginLeft: "auto",
+                                            transform: expanded ? "rotate(90deg)" : "none",
+                                            transition: "transform 140ms ease",
+                                          }}
+                                        />
+                                      ) : null}
                                     </button>
                                     <div style={{ color: "var(--muted-text)", fontSize: 12, marginTop: 2 }}>
                                       {formatBytes(record.size)} · 发给 {record.targetName} ·{" "}
-                                      {new Date(record.sentAtMs).toLocaleTimeString()}
+                                      {new Date(record.sentAtMs).toLocaleString()}
                                     </div>
                                     {!record.ok ? (
                                       <div style={{ color: "#d33", fontSize: 12, marginTop: 2 }}>失败：{record.error}</div>
@@ -3536,6 +3521,20 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                 </>
               )}
             </div>
+            {lanDialog === "history" ? (
+              <div className="update-dialog-actions">
+                <button disabled={selectedHistory.length === 0} onClick={() => void deleteSelectedHistory()} type="button">
+                  删除选中
+                </button>
+                <button
+                  disabled={historyTab === "received" ? received.length === 0 : sentFiles.length === 0}
+                  onClick={() => void clearHistory()}
+                  type="button"
+                >
+                  清空
+                </button>
+              </div>
+            ) : null}
           </section>
         </div>,
         document.body,
