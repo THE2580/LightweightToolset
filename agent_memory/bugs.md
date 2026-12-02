@@ -8,6 +8,14 @@
 
 - **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
 
+- **Tauri 弹窗高度：内联 style 会被 CSS `!important` 压过（2026-12-02 踩过）**：给弹窗设置 `style={{ height: N }}` 时，如果 CSS 里存在 `.x-dialog { height: M !important }`，内联值无效、始终是 M；改内联前先 `grep "!important"`。固定高度弹窗（历史/设置/待发送）最终用内联 `height`，不再在 CSS 里写 `!important`。
+
+- **快速传输的提示不要靠 1 秒轮询（2026-12-02 已改）**：小文件可能在两次轮询之间完成，进度条/完成提示/PIN 成功都会漏。已改为后端 `app.emit("lan-share-event", payload)` + 前端 `listen`，轮询只用于列表/进度数值。
+
+- **开发版前端「改了没变化」先排查加载缓存（2026-12-02 踩过）**：Vite 源码已更新（`curl http://localhost:1420/src/App.tsx` 可验证），但 WebView2 页面仍渲染旧代码；处理：重启开发版，必要时删 `%LOCALAPPDATA%\com.the.lightweight-toolset.dev` 后重启。加临时测试文案（如副标题写 TEST）可快速判断页面是否新代码。
+
+- **Python 批量改 TSX 的风险（2026-12-02 误删组件）**：用 `find` 锚点做整段替换时，锚点若在多处出现会误伤（曾把 `ToolPage`/`LanShareToolPage` 整段删掉，只能回滚重做）。规则：每次替换都断言、打印命中片段；大段重写前先提交或备份；优先 `edit` 工具精确替换。
+
 - **局域网互传的三个网络坑（2026-11-30，均已修复并真机验证，改 `lan_share` 前务必先读）**：
   1. **Clash/TUN 劫持局域网 TCP 出站**：开代理时到手机 IP 的 TCP 连接会被虚拟网卡接管并立刻关闭（不绑定源地址时）；此时 ping 与 UDP 组播都正常，最容易误判成防火墙问题。修法：`connect_with_local_source` 逐本地 IPv4 绑定源地址再 connect，私网地址优先。
   2. **Windows 非阻塞 listener 的连接继承非阻塞**：`TcpListener::set_nonblocking(true)` 后 accept 出的 `TcpStream` 仍是非阻塞，`read_exact` 立刻返回 `WSAEWOULDBLOCK(10035)`，被当成错误关闭连接 → 对端手机报 `java.io.EOFException`。修法：accept 后 `stream.set_nonblocking(false)` 再设 `read_timeout`/`write_timeout`。
