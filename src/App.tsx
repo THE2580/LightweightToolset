@@ -2800,6 +2800,14 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     return () => window.clearInterval(timer);
   }, [pinDialogVisible, pinDialogClosing]);
 
+  const openReceivedFile = async (path: string) => {
+    try {
+      await invoke("lan_share_open_received_file", { path });
+    } catch (error) {
+      pushAppToast(String(error));
+    }
+  };
+
   const closeNoteDialog = () => {
     setNoteClosing(true);
     window.setTimeout(() => {
@@ -3368,6 +3376,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                             const key = receivedKey(file);
                             return (
                               <li
+                                className="lan-share-history-item"
                                 key={key}
                                 style={{ alignItems: "flex-start", borderBottom: "1px solid var(--soft-border)", display: "flex", gap: 8, padding: "8px 0" }}
                               >
@@ -3381,13 +3390,19 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                   <div style={{ alignItems: "center", display: "flex", gap: 6, fontWeight: 600 }}>
                                     {fileIconFor(file.name)}
                                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file.name}</span>
+                                    <button
+                                      aria-label="打开所在位置"
+                                      className="lan-share-open-button"
+                                      onClick={() => void openReceivedFile(file.path)}
+                                      title={file.path}
+                                      type="button"
+                                    >
+                                      <FolderOpen size={13} />
+                                    </button>
                                   </div>
                                   <div style={{ color: "var(--muted-text)", fontSize: 12, marginTop: 2 }}>
                                     {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
                                     {new Date(file.receivedAtMs).toLocaleString()}
-                                  </div>
-                                  <div style={{ color: "var(--muted-text)", fontSize: 11, marginTop: 2, wordBreak: "break-all" }}>
-                                    {file.path}
                                   </div>
                                 </div>
                               </li>

@@ -2753,6 +2753,18 @@ fn open_folder_and_select(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 在资源管理器里定位接收目录中的指定文件；文件不存在时返回错误。
+pub fn open_received_file(path: &str) -> Result<(), String> {
+    if !std::path::Path::new(path).exists() {
+        return Err("文件已被移动或删除".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        open_folder_and_select(path)?;
+    }
+    Ok(())
+}
+
 /// 用资源管理器打开接收目录。
 pub fn open_received_dir() -> Result<(), String> {
     let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;

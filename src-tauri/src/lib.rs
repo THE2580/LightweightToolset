@@ -532,6 +532,12 @@ fn lan_share_clear_history(kind: String) -> Result<(), String> {
     lan_share::clear_history(&kind)
 }
 
+/// 局域网互传：在资源管理器里定位指定接收文件。
+#[tauri::command]
+fn lan_share_open_received_file(path: String) -> Result<(), String> {
+    lan_share::open_received_file(&path)
+}
+
 /// 局域网互传：用资源管理器打开接收目录。
 #[tauri::command]
 fn lan_share_open_received_dir() -> Result<(), String> {
@@ -2230,6 +2236,7 @@ pub fn run() {
             lan_share_set_bound_device,
             lan_share_set_clipboard_sync,
             lan_share_clean_temp,
+            lan_share_open_received_file,
             lan_share_delete_history,
             lan_share_clear_history,
             lan_share_open_received_dir,

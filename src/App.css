@@ -830,6 +830,29 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
 .lan-share-dialog-body span { font-size: 12px; }
 
 
+.lan-share-history-item .lan-share-open-button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-text);
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+.lan-share-history-item:hover .lan-share-open-button {
+  opacity: 1;
+}
+.lan-share-history-item .lan-share-open-button:hover {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 0;
+}
+
 .lan-share-pending-item .lan-share-pending-remove {
   display: grid;
   place-items: center;
