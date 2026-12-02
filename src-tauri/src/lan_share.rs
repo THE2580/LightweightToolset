@@ -215,7 +215,7 @@ struct Session {
     skip_clipboard: Arc<Mutex<Option<String>>>,
     /// 等待接收方输入对方 PIN 的请求（设备 id、设备名、用户输入）。
     pending_pin: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)>,
-    send_sockets: Vec<UdpSocket>,
+    send_sockets: Arc<Mutex<Vec<UdpSocket>>>,
     self_id: String,
     self_name: String,
     thread: Option<thread::JoinHandle<()>>,
@@ -411,7 +411,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         }
     }
     let socket = build_receive_socket(&addresses)?;
-    let send_sockets = build_send_sockets(&addresses);
+    let send_sockets = Arc::new(Mutex::new(build_send_sockets(&addresses)));
 
     let devices: Arc<Mutex<BTreeMap<String, LanDevice>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -455,10 +455,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let thread_error = Arc::clone(&error);
     let thread_stop = Arc::clone(&stop);
     let thread_packet = packet.clone();
-    let thread_senders = send_sockets
-        .iter()
-        .filter_map(|sender| sender.try_clone().ok())
-        .collect::<Vec<_>>();
+    let thread_senders = Arc::clone(&send_sockets);
     let handle = thread::Builder::new()
         .name("lan-share-discovery".to_owned())
         .spawn(move || {
@@ -558,7 +555,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 
 fn discovery_loop(
     socket: UdpSocket,
-    send_sockets: Vec<UdpSocket>,
+    send_sockets: Arc<Mutex<Vec<UdpSocket>>>,
     packet: Packet,
     devices: Arc<Mutex<BTreeMap<String, LanDevice>>>,
     error: Arc<Mutex<Option<String>>>,
@@ -568,11 +565,26 @@ fn discovery_loop(
         .checked_sub(ANNOUNCE_INTERVAL)
         .unwrap_or_else(Instant::now);
     let mut buffer = [0_u8; 2048];
+    let mut known_addresses = local_ipv4_addresses();
 
     while !stop.load(Ordering::Acquire) {
+        // 网卡变化（USB 共享开关、插拔、Wi-Fi 切换）后重新绑定发送 socket 并加入组播。
+        let current = local_ipv4_addresses();
+        if current != known_addresses {
+            if let Ok(mut slot) = send_sockets.lock() {
+                *slot = build_send_sockets(&current);
+            }
+            for address in &current {
+                let _ = socket.join_multicast_v4(&MULTICAST_GROUP, address);
+            }
+            known_addresses = current;
+        }
+
         let now = Instant::now();
         if now.duration_since(last_announce) >= ANNOUNCE_INTERVAL {
-            send_packet(&send_sockets, &packet);
+            if let Ok(slot) = send_sockets.lock() {
+                send_packet(&slot, &packet);
+            }
             last_announce = now;
         }
 
@@ -598,7 +610,9 @@ fn discovery_loop(
     // 尽力通知对方「我下线了」。
     let mut bye = packet.clone();
     bye.kind = "bye".to_owned();
-    send_packet(&send_sockets, &bye);
+    if let Ok(slot) = send_sockets.lock() {
+        send_packet(&slot, &bye);
+    }
 }
 
 fn send_packet(sockets: &[UdpSocket], packet: &Packet) {
@@ -2633,12 +2647,17 @@ pub fn snapshot() -> LanShareSnapshot {
         .unwrap_or_default();
     let mut local_ips: Vec<String> = current
         .send_sockets
-        .iter()
-        .filter_map(|socket| match socket.local_addr().ok()?.ip() {
-            IpAddr::V4(ip) => Some(ip.to_string()),
-            IpAddr::V6(_) => None,
+        .lock()
+        .map(|sockets| {
+            sockets
+                .iter()
+                .filter_map(|socket| match socket.local_addr().ok()?.ip() {
+                    IpAddr::V4(ip) => Some(ip.to_string()),
+                    IpAddr::V6(_) => None,
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
     if local_ips.is_empty() {
         local_ips.push("127.0.0.1".to_owned());
     }

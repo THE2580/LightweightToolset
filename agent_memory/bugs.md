@@ -6,6 +6,8 @@
 
 - **安卓端主题必须用 NoActionBar（2026-12-01 修复）**：`Theme.Material.Light` 自带 ActionBar 并占据屏幕顶部约 336px，会把布局最上面的标题与状态行完全盖住（用户报「设备上方一行字看不见」）。固定口径：`android/app/src/main/AndroidManifest.xml` 用 `@android:style/Theme.Material.Light.NoActionBar`，并在 `MainActivity.buildUi()` 里给根 `ScrollView` 调 `setFitsSystemWindows(true)` 留出状态栏高度；不要改回带 ActionBar 的主题。
 
+- **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
+
 - **局域网互传的三个网络坑（2026-11-30，均已修复并真机验证，改 `lan_share` 前务必先读）**：
   1. **Clash/TUN 劫持局域网 TCP 出站**：开代理时到手机 IP 的 TCP 连接会被虚拟网卡接管并立刻关闭（不绑定源地址时）；此时 ping 与 UDP 组播都正常，最容易误判成防火墙问题。修法：`connect_with_local_source` 逐本地 IPv4 绑定源地址再 connect，私网地址优先。
   2. **Windows 非阻塞 listener 的连接继承非阻塞**：`TcpListener::set_nonblocking(true)` 后 accept 出的 `TcpStream` 仍是非阻塞，`read_exact` 立刻返回 `WSAEWOULDBLOCK(10035)`，被当成错误关闭连接 → 对端手机报 `java.io.EOFException`。修法：accept 后 `stream.set_nonblocking(false)` 再设 `read_timeout`/`write_timeout`。

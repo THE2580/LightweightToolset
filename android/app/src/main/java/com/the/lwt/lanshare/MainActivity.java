@@ -752,6 +752,8 @@ public class MainActivity extends Activity {
             String ip = packet.getAddress() != null
                     ? packet.getAddress().getHostAddress()
                     : "unknown";
+            // USB 共享/热点下对端可能收不到组播，直接向来源单播回应一次。
+            sendAnnounceTo(ip);
             peers.put(id, new Peer(
                     json.optString("name", "手机"),
                     json.optString("os", "android"),
@@ -769,21 +771,39 @@ public class MainActivity extends Activity {
         }
     }
 
+    private byte[] buildAnnouncePayload() throws Exception {
+        JSONObject json = new JSONObject();
+        json.put("app", APP_TAG);
+        json.put("proto", PROTO);
+        json.put("id", selfId);
+        json.put("name", selfName);
+        json.put("os", "android");
+        json.put("port", TRANSFER_PORT);
+        json.put("type", "announce");
+        return json.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void sendAnnounceTo(String ip) {
+        MulticastSocket current = socket;
+        if (current == null || !running || ip == null || ip.isEmpty()) {
+            return;
+        }
+        try {
+            byte[] payload = buildAnnouncePayload();
+            DatagramPacket packet = new DatagramPacket(payload, payload.length,
+                    InetAddress.getByName(ip), DISCOVERY_PORT);
+            current.send(packet);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void announceOnce() {
         MulticastSocket current = socket;
         if (current == null || !running) {
             return;
         }
         try {
-            JSONObject json = new JSONObject();
-            json.put("app", APP_TAG);
-            json.put("proto", PROTO);
-            json.put("id", selfId);
-            json.put("name", selfName);
-            json.put("os", "android");
-            json.put("port", TRANSFER_PORT);
-            json.put("type", "announce");
-            byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] payload = buildAnnouncePayload();
             DatagramPacket packet = new DatagramPacket(payload, payload.length,
                     InetAddress.getByName(GROUP), DISCOVERY_PORT);
             current.send(packet);
@@ -793,6 +813,19 @@ public class MainActivity extends Activity {
                         InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT);
                 current.send(broadcast);
             } catch (Exception ignored) {
+            }
+            // USB 共享/热点兜底：对已知设备单播一次，避免组播/广播到不了对端网卡。
+            List<Peer> snapshot;
+            synchronized (peers) {
+                snapshot = new ArrayList<>(peers.values());
+            }
+            for (Peer known : snapshot) {
+                try {
+                    DatagramPacket unicast = new DatagramPacket(payload, payload.length,
+                            InetAddress.getByName(known.ip), DISCOVERY_PORT);
+                    current.send(unicast);
+                } catch (Exception ignored) {
+                }
             }
         } catch (Exception error) {
             lastError = error.toString();

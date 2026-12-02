@@ -1,6 +1,6 @@
 # 当前现场
 
-- 2026-12-02：**局域网互传本轮功能开发完成，用户全部验收通过**。完成项：数据目录整理（`lan_share/received` + `settings.json`）、手机端 MediaStore 公共 Downloads、两端打开目录/最近文件（含手机 SAF 授权目录）、设备备注、PIN/接收确认（拒绝/空 3 次/超时/成功提示）、文件夹结构保留、同名序号保留后缀、手机「选择文件」初始目录固定。
+- 2026-12-02：**局域网互传本轮功能开发完成，用户全部验收通过（含 USB 网络共享/无网传输）**。完成项：数据目录整理（`lan_share/received` + `settings.json`）、手机端 MediaStore 公共 Downloads、两端打开目录/最近文件（含手机 SAF 授权目录）、设备备注、PIN/接收确认（拒绝/空 3 次/超时/成功提示）、文件夹结构保留、同名序号保留后缀、手机「选择文件」初始目录固定。
 - 开发版运行中（`%TEMP%\lwt-dev`，端口 1420/53321）；安卓 release 已装 `10CEAL024A000JR`。正式版进程（13352/17784）由用户管理，**不要动**。
 - 本轮改动**已提交**（见下方 Git 段）。既有 `window_pinner.rs` 换行差异与 `.codex/` 不动。
 
@@ -11,7 +11,7 @@
 
 # Git / Working Tree
 
-- 分支 `master`；最新提交 `8e1d617 feat: add categorized receiving, notes, PIN confirmation and open actions for LAN share`；工作树仅剩既有 `window_pinner.rs` 换行差异与 `.codex/`。
+- 分支 `master`；最新提交 `6ec5d4a feat: detect network changes for LAN discovery and add unicast fallback`；工作树仅剩既有 `window_pinner.rs` 换行差异与 `.codex/`。
 - 不处理 `window_pinner.rs` 换行差异与 `.codex/`。
 
 # Active Files
