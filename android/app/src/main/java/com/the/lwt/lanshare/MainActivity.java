@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -27,6 +28,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -102,6 +104,16 @@ public class MainActivity extends Activity {
 
     private TextView statusView;
     private TextView progressView;
+    private LinearLayout progressPanel;
+    private ProgressBar progressBar;
+    private TextView progressText;
+    private final Handler progressHideHandler = new Handler(Looper.getMainLooper());
+    private final Runnable progressHideRunnable = () -> {
+        if (progressPanel != null) {
+            progressPanel.setVisibility(View.GONE);
+        }
+    };
+    private Button pendingButton;
     private LinearLayout deviceListLayout;
     private TextView inboxView;
     private TextView receivedView;
@@ -370,32 +382,53 @@ public class MainActivity extends Activity {
     // ---- UI ----
 
     private void buildUi() {
-        ScrollView root = new ScrollView(this);
-        // NoActionBar 后内容会顶到状态栏下面，交给系统 insets 留出状态栏高度。
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(40, 24, 40, 48);
-        column.setBackgroundColor(0xFFF7F7F7);
-        root.addView(column);
+        root.setBackgroundColor(0xFFF7F7F7);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(40, 28, 40, 6);
+
+        TextView icon = new TextView(this);
+        icon.setText("⇄");
+        icon.setTextSize(20);
+        icon.setGravity(Gravity.CENTER);
+        icon.setTextColor(0xFF2B63E8);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0xFFEDF3FF);
+        iconBg.setCornerRadius(20);
+        icon.setBackground(iconBg);
+        header.addView(icon, new LinearLayout.LayoutParams(72, 72));
 
         TextView title = new TextView(this);
         title.setText("局域网互传");
         title.setTextSize(22);
         title.setTextColor(0xFF202020);
-        column.addView(title);
+        title.setPadding(20, 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        header.addView(iconButton("↺", () -> showHistoryDialog()));
+        TextView settingsButton = iconButton("⚙", () -> showSettingsDialog());
+        settingsButton.setPadding(28, 12, 24, 12);
+        header.addView(settingsButton);
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(40, 8, 40, 24);
+        scroll.addView(column);
 
         statusView = new TextView(this);
-        statusView.setTextSize(13);
-        statusView.setTextColor(0xFF666666);
-        statusView.setPadding(0, 18, 0, 6);
+        statusView.setTextSize(12);
+        statusView.setTextColor(0xFF77808F);
+        statusView.setPadding(0, 12, 0, 8);
         column.addView(statusView);
-
-        progressView = new TextView(this);
-        progressView.setTextSize(12);
-        progressView.setTextColor(0xFF555555);
-        progressView.setPadding(0, 0, 0, 12);
-        column.addView(progressView);
 
         column.addView(sectionTitle("在线设备"));
 
@@ -403,94 +436,211 @@ public class MainActivity extends Activity {
         deviceListLayout.setOrientation(LinearLayout.VERTICAL);
         column.addView(deviceListLayout);
 
-        column.addView(sectionTitle("发送文本"));
-
         input = new EditText(this);
         input.setHint("选中设备后输入要发送的文本");
-        input.setMinLines(3);
+        input.setMinLines(4);
         input.setGravity(Gravity.TOP | Gravity.START);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        column.addView(input);
+        input.setBackground(inputBackground());
+        input.setPadding(28, 24, 28, 24);
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 280);
+        inputParams.topMargin = 24;
+        column.addView(input, inputParams);
 
-        sendButton = new Button(this);
-        sendButton.setText("发送");
-        sendButton.setOnClickListener(v -> sendText());
-        column.addView(sendButton);
-
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setPadding(0, 16, 0, 0);
         pickButton = new Button(this);
         pickButton.setText("选择文件…");
+        pickButton.setAllCaps(false);
         pickButton.setOnClickListener(v -> pickFile());
-        column.addView(pickButton);
+        row1.addView(pickButton, weighted());
+        pendingButton = new Button(this);
+        pendingButton.setText("待发送列表（0）");
+        pendingButton.setAllCaps(false);
+        pendingButton.setOnClickListener(v -> showPendingDialog());
+        row1.addView(pendingButton, weighted());
+        column.addView(row1);
 
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(0, 12, 0, 0);
+        sendButton = new Button(this);
+        sendButton.setText("发送文本");
+        sendButton.setAllCaps(false);
+        sendButton.setOnClickListener(v -> sendText());
+        row2.addView(sendButton, weighted());
         sendFileButton = new Button(this);
-        sendFileButton.setText("发送文件");
+        sendFileButton.setText("发送文件（0）");
+        sendFileButton.setAllCaps(false);
         sendFileButton.setOnClickListener(v -> sendFileNow());
-        column.addView(sendFileButton);
+        row2.addView(sendFileButton, weighted());
+        Button openLatest = new Button(this);
+        openLatest.setText("打开最近");
+        openLatest.setAllCaps(false);
+        openLatest.setOnClickListener(v -> openLatestFile());
+        row2.addView(openLatest, weighted());
+        column.addView(row2);
 
-        cleanTempButton = new Button(this);
-        cleanTempButton.setText("清理临时文件");
-        cleanTempButton.setOnClickListener(v -> cleanTempFiles());
-        column.addView(cleanTempButton);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        Button openLatestButton = new Button(this);
-        openLatestButton.setText("打开最近收到的文件");
-        openLatestButton.setOnClickListener(v -> openLatestFile());
-        column.addView(openLatestButton);
+        progressPanel = new LinearLayout(this);
+        progressPanel.setOrientation(LinearLayout.VERTICAL);
+        progressPanel.setPadding(40, 12, 40, 24);
+        progressPanel.setBackgroundColor(0xFFFFFFFF);
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressPanel.addView(progressBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 12));
+        progressText = new TextView(this);
+        progressText.setTextSize(12);
+        progressText.setTextColor(0xFF555555);
+        progressText.setPadding(0, 8, 0, 0);
+        progressPanel.addView(progressText);
+        progressPanel.setVisibility(View.GONE);
+        root.addView(progressPanel);
 
-        Button openDirButton = new Button(this);
-        openDirButton.setText("打开接收根目录");
-        openDirButton.setOnClickListener(v -> openReceivedDir());
-        column.addView(openDirButton);
-
-        Button pinButton = new Button(this);
-        pinButton.setText("设置 PIN");
-        pinButton.setOnClickListener(v -> promptPin());
-        column.addView(pinButton);
-
+        // 保留引用但不再显示在界面上的旧控件（render 仍会更新，避免空指针）。
         bindButton = new Button(this);
-        bindButton.setText("绑定选中设备");
-        bindButton.setOnClickListener(v -> toggleBind());
-        column.addView(bindButton);
-
-        LinearLayout inboxHeader = new LinearLayout(this);
-        inboxHeader.setOrientation(LinearLayout.HORIZONTAL);
-        inboxHeader.setGravity(Gravity.CENTER_VERTICAL);
-        inboxHeader.setPadding(0, 40, 0, 12);
-        TextView inboxTitle = new TextView(this);
-        inboxTitle.setText("收到的文本");
-        inboxTitle.setTextSize(16);
-        inboxTitle.setTextColor(0xFF202020);
-        inboxHeader.addView(inboxTitle);
-
-        Button copyLatest = new Button(this);
-        copyLatest.setText("复制最新");
-        copyLatest.setOnClickListener(v -> copyLatest());
-        inboxHeader.addView(copyLatest);
-
-        Button clear = new Button(this);
-        clear.setText("清空");
-        clear.setOnClickListener(v -> {
-            inbox.clear();
-            refreshUi();
-        });
-        inboxHeader.addView(clear);
-        column.addView(inboxHeader);
-
+        cleanTempButton = new Button(this);
         inboxView = new TextView(this);
-        inboxView.setTextSize(15);
-        inboxView.setTextColor(0xFF202020);
-        inboxView.setTextIsSelectable(true);
-        column.addView(inboxView);
-
-        column.addView(sectionTitle("收到的文件"));
-
         receivedView = new TextView(this);
-        receivedView.setTextSize(14);
-        receivedView.setTextColor(0xFF202020);
-        receivedView.setTextIsSelectable(true);
-        column.addView(receivedView);
+        progressView = new TextView(this);
 
         setContentView(root);
+    }
+
+    private TextView iconButton(String text, Runnable action) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(20);
+        view.setTextColor(0xFF202020);
+        view.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFFFFF);
+        bg.setStroke(2, 0xFFDCE4F0);
+        bg.setCornerRadius(14);
+        view.setBackground(bg);
+        view.setPadding(24, 12, 24, 12);
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private LinearLayout.LayoutParams weighted() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        params.setMargins(6, 0, 6, 0);
+        return params;
+    }
+
+    private GradientDrawable inputBackground() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFFFFF);
+        bg.setStroke(2, 0xFFDCE4F0);
+        bg.setCornerRadius(16);
+        return bg;
+    }
+
+    private void showPendingDialog() {
+        if (pendingUris.isEmpty()) {
+            toast("待发送列表为空");
+            return;
+        }
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, 8, 0, 0);
+        for (int i = 0; i < pendingUris.size(); i++) {
+            final int index = i;
+            TextView row = new TextView(this);
+            row.setText(queryDisplayName(pendingUris.get(i)));
+            row.setTextSize(13);
+            row.setTextColor(0xFF202020);
+            row.setPadding(40, 26, 40, 26);
+            row.setOnLongClickListener(v -> {
+                pendingUris.remove(index);
+                pendingSizes.remove(index);
+                refreshUi();
+                toast("已移除");
+                return true;
+            });
+            container.addView(row);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("待发送列表")
+                .setView(container)
+                .setPositiveButton("清空", (dialog, which) -> {
+                    pendingUris.clear();
+                    pendingSizes.clear();
+                    refreshUi();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showHistoryDialog() {
+        List<ReceivedFile> snapshot;
+        synchronized (receivedFiles) {
+            snapshot = new ArrayList<>(receivedFiles);
+        }
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, 8, 0, 0);
+        if (snapshot.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("暂无。手机端收到的文件会出现在这里。");
+            empty.setTextColor(0xFF888888);
+            empty.setPadding(40, 32, 40, 32);
+            container.addView(empty);
+        } else {
+            for (int i = snapshot.size() - 1; i >= 0; i--) {
+                ReceivedFile file = snapshot.get(i);
+                TextView row = new TextView(this);
+                row.setText(file.name + "\n" + formatSize(file.size) + " · 来自 " + file.fromName);
+                row.setTextSize(13);
+                row.setTextColor(0xFF202020);
+                row.setPadding(40, 24, 40, 24);
+                container.addView(row);
+            }
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(container);
+        new AlertDialog.Builder(this)
+                .setTitle("文件传输历史")
+                .setView(scroll)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showSettingsDialog() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(40, 8, 40, 8);
+
+        Button pin = new Button(this);
+        pin.setText("设置 PIN");
+        pin.setAllCaps(false);
+        pin.setOnClickListener(v -> promptPin());
+        container.addView(pin);
+
+        Button openDir = new Button(this);
+        openDir.setText("打开接收目录");
+        openDir.setAllCaps(false);
+        openDir.setOnClickListener(v -> openReceivedDir());
+        container.addView(openDir);
+
+        Button clean = new Button(this);
+        clean.setText("清理临时文件");
+        clean.setAllCaps(false);
+        clean.setOnClickListener(v -> cleanTempFiles());
+        container.addView(clean);
+
+        new AlertDialog.Builder(this)
+                .setTitle("设置")
+                .setView(container)
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private TextView sectionTitle(String text) {
@@ -545,26 +695,11 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, Peer> entry : byId.entrySet()) {
                 String id = entry.getKey();
                 Peer peer = entry.getValue();
-                Button button = new Button(this);
-                button.setAllCaps(false);
-                String note = noteOf(id);
-                button.setText((note.isEmpty() ? peer.name : note)
-                        + (id.equals(boundPeerId) ? " ★" : "")
-                        + "\n" + (note.isEmpty() ? "" : peer.name + " · ") + peer.os + " · " + peer.ip);
-                button.setOnLongClickListener(v -> {
-                    promptNote(id, peer);
-                    return true;
-                });
                 boolean isSelected = id.equals(selectedPeerId);
                 if (isSelected) {
                     selectedStillOnline = true;
-                    button.setBackgroundColor(0xFFD6EEFF);
                 }
-                button.setOnClickListener(v -> {
-                    selectedPeerId = id;
-                    refreshUi();
-                });
-                deviceListLayout.addView(button);
+                deviceListLayout.addView(buildDeviceCard(id, peer, isSelected));
             }
             if (!selectedStillOnline) {
                 selectedPeerId = null;
@@ -608,6 +743,81 @@ public class MainActivity extends Activity {
             }
         }
         receivedView.setText(receivedBuilder.toString());
+    }
+
+    private View buildDeviceCard(String id, Peer peer, boolean selected) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(selected ? 0xFFEDF3FF : 0xFFFFFFFF);
+        bg.setStroke(2, selected ? 0xFF2B63E8 : 0xFFDCE4F0);
+        bg.setCornerRadius(20);
+        card.setBackground(bg);
+        card.setPadding(32, 28, 32, 28);
+
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView icon = new TextView(this);
+        icon.setText(peer.os != null && peer.os.contains("android") ? "📱" : "💻");
+        icon.setTextSize(14);
+        nameRow.addView(icon);
+
+        TextView name = new TextView(this);
+        name.setText(peer.name + (id.equals(boundPeerId) ? " ★" : ""));
+        name.setTextSize(16);
+        name.setTextColor(0xFF202020);
+        name.setPadding(12, 0, 0, 0);
+        nameRow.addView(name);
+
+        String note = noteOf(id);
+        if (!note.isEmpty()) {
+            TextView tag = new TextView(this);
+            tag.setText(note);
+            tag.setTextSize(11);
+            GradientDrawable tagBg = new GradientDrawable();
+            tagBg.setColor(0xFFEDF3FF);
+            tagBg.setCornerRadius(20);
+            tag.setBackground(tagBg);
+            tag.setTextColor(0xFF2B63E8);
+            tag.setPadding(16, 4, 16, 4);
+            LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            tagParams.leftMargin = 12;
+            nameRow.addView(tag, tagParams);
+        }
+        card.addView(nameRow);
+
+        TextView sub = new TextView(this);
+        sub.setText(peer.os + " · " + peer.ip);
+        sub.setTextSize(12);
+        sub.setTextColor(0xFF77808F);
+        sub.setPadding(26, 6, 0, 0);
+        card.addView(sub);
+
+        card.setOnClickListener(v -> {
+            if (id.equals(selectedPeerId)) {
+                boolean onlyBound = peers.size() == 1 && id.equals(boundPeerId);
+                if (!onlyBound) {
+                    selectedPeerId = null;
+                }
+            } else {
+                selectedPeerId = id;
+            }
+            refreshUi();
+        });
+        card.setOnLongClickListener(v -> {
+            promptNote(id, peer);
+            return true;
+        });
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = 16;
+        card.setLayoutParams(params);
+        return card;
     }
 
     private static String formatSize(long bytes) {
@@ -1222,8 +1432,23 @@ public class MainActivity extends Activity {
 
     private void showProgress(String text) {
         runOnUiThread(() -> {
-            if (progressView != null) {
-                progressView.setText(text);
+            boolean finished = text.startsWith("已发送") || text.startsWith("已接收")
+                    || text.startsWith("传输失败");
+            if (progressText != null) {
+                progressText.setText(text);
+            }
+            if (progressPanel != null) {
+                progressPanel.setVisibility(View.VISIBLE);
+            }
+            if (progressBar != null) {
+                progressBar.setIndeterminate(!finished);
+                if (finished) {
+                    progressBar.setProgress(100);
+                }
+            }
+            progressHideHandler.removeCallbacks(progressHideRunnable);
+            if (finished) {
+                progressHideHandler.postDelayed(progressHideRunnable, 5000);
             }
         });
     }
