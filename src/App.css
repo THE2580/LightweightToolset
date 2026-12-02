@@ -819,6 +819,49 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
 .lan-share-dialog-body p { margin: 0 0 8px; color: var(--muted-text); font-size: 12px; }
 .lan-share-dialog-body span { font-size: 12px; }
 
+
+.lan-share-pending-item .lan-share-pending-remove {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-text);
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+.lan-share-pending-item:hover .lan-share-pending-remove {
+  opacity: 1;
+}
+.lan-share-pending-item .lan-share-pending-remove:hover {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 0;
+}
+
+.lan-share-textarea {
+  width: 100%;
+  height: 110px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.lan-share-textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
 .lan-share-input {
   width: 100%;
   padding: 8px 10px;
@@ -868,6 +911,16 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
   height: 28px;
 }
 
+.lan-share-dialog.lan-share-pending-dialog {
+  display: flex;
+  flex-direction: column;
+  height: 380px;
+}
+.lan-share-dialog.lan-share-pending-dialog .lan-share-dialog-body {
+  flex: 1;
+  max-height: none;
+}
+
 .lan-share-dialog.lan-share-history-dialog {
   display: flex;
   flex-direction: column;
@@ -876,6 +929,10 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
 .lan-share-dialog.lan-share-history-dialog .lan-share-dialog-body {
   flex: 1;
   max-height: none;
+}
+
+.lan-share-dialog .update-dialog-actions {
+  border-top: 1px solid var(--soft-border);
 }
 
 .lan-share-dialog .segmented > button {

@@ -2601,6 +2601,8 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [historyTab, setHistoryTab] = useState<"received" | "sent">("received");
   const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
   const [expandedSentId, setExpandedSentId] = useState<string | null>(null);
+  const [pendingDialog, setPendingDialog] = useState(false);
+  const [pendingDialogClosing, setPendingDialogClosing] = useState(false);
   const [noteDevice, setNoteDevice] = useState<LanShareDevice | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [noteClosing, setNoteClosing] = useState(false);
@@ -2657,16 +2659,16 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const fileIconFor = (name: string) => {
     const ext = name.split(".").pop()?.toLowerCase() ?? "";
     if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic"].includes(ext)) {
-      return <ImageIcon size={13} />;
+      return <ImageIcon color="#22a06b" size={13} />;
     }
     if (["mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v"].includes(ext)) {
-      return <Film size={13} />;
+      return <Film color="#7c5cff" size={13} />;
     }
     if (["mp3", "wav", "flac", "aac", "ogg", "m4a"].includes(ext)) {
-      return <Music size={13} />;
+      return <Music color="#e0a100" size={13} />;
     }
     if (["zip", "rar", "7z", "tar", "gz", "bz2", "xz"].includes(ext)) {
-      return <FileArchive size={13} />;
+      return <FileArchive color="#c2761a" size={13} />;
     }
     if (
       [
@@ -2674,9 +2676,9 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         "json", "xml", "html", "css", "js", "ts", "tsx", "rs", "py", "java", "c", "cpp", "h",
       ].includes(ext)
     ) {
-      return <FileText size={13} />;
+      return <FileText color="#2b63e8" size={13} />;
     }
-    return <FileIcon size={13} />;
+    return <FileIcon color="var(--muted-text)" size={13} />;
   };
 
   const receivedKey = (file: LanReceivedFile) => `${file.name}|${file.receivedAtMs}`;
@@ -2708,6 +2710,14 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     } catch (error) {
       pushAppToast(`清空失败：${String(error)}`);
     }
+  };
+
+  const closePendingDialog = () => {
+    setPendingDialogClosing(true);
+    window.setTimeout(() => {
+      setPendingDialog(false);
+      setPendingDialogClosing(false);
+    }, 170);
   };
 
   const closeNoteDialog = () => {
@@ -3148,11 +3158,22 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <textarea
+              className="lan-share-textarea"
               onChange={(event) => setDraft(event.currentTarget.value)}
               placeholder={selected ? `发送给 ${selected.name}…` : "先在上方选择一台设备，再输入要发送的文本"}
-              rows={3}
               value={draft}
             />
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <button onClick={() => void chooseFiles()} type="button">
+                选择文件…
+              </button>
+              <button onClick={() => void chooseFolder()} type="button">
+                选择文件夹…
+              </button>
+              <button onClick={() => setPendingDialog(true)} type="button">
+                待发送列表（{pendingPaths.length}）
+              </button>
+            </div>
             <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12 }}>
               <button
                 className="lan-share-primary"
@@ -3162,12 +3183,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               >
                 {sending ? "发送中…" : "发送文本"}
               </button>
-              <button onClick={() => void chooseFiles()} type="button">
-                选择文件…
-              </button>
-              <button onClick={() => void chooseFolder()} type="button">
-                选择文件夹…
-              </button>
               <button
                 className="lan-share-primary"
                 disabled={!selected || pendingPaths.length === 0}
@@ -3176,24 +3191,10 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               >
                 发送文件（{pendingPaths.length}）
               </button>
-              
               <button onClick={() => void openLatestReceived()} type="button">
                 打开最近收到的文件
               </button>
             </div>
-            {pendingPaths.length > 0 ? (
-              <div style={{ color: "#666", fontSize: 12, marginTop: 6 }}>
-                待发送 {pendingPaths.length} 项：
-                {pendingPaths
-                  .slice(0, 3)
-                  .map((path) => path.split(/[\\/]/).pop())
-                  .join("、")}
-                {pendingPaths.length > 3 ? " …" : ""}
-                <button onClick={() => setPendingPaths([])} style={{ marginLeft: 8 }} type="button">
-                  清空
-                </button>
-              </div>
-            ) : null}
           </div>
 
           {transfer ? (
@@ -3487,6 +3488,87 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         </div>,
         document.body,
       )
+        : null}
+
+      {pendingDialog
+        ? createPortal(
+            <div
+              className={`dialog-backdrop ${pendingDialogClosing ? "closing" : ""}`}
+              onMouseDown={closePendingDialog}
+              role="presentation"
+            >
+              <section
+                aria-modal="true"
+                className={`update-dialog lan-share-dialog lan-share-pending-dialog ${pendingDialogClosing ? "closing" : ""}`}
+                onMouseDown={(event) => event.stopPropagation()}
+                role="dialog"
+                style={{ maxWidth: 560, width: "min(560px, 92vw)" }}
+              >
+                <header className="update-dialog-header">
+                  <div className="update-dialog-icon">
+                    <FileIcon size={16} />
+                  </div>
+                  <div>
+                    <h2>待发送列表</h2>
+                    <p>共 {pendingPaths.length} 项</p>
+                  </div>
+                  <button aria-label="关闭" className="dialog-close-button" onClick={closePendingDialog} type="button">
+                    <X size={18} />
+                  </button>
+                </header>
+                <div className="lan-share-dialog-body">
+                  {pendingPaths.length === 0 ? (
+                    <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 120 }}>
+                      暂无待发送项。先点「选择文件…」或「选择文件夹…」。
+                    </div>
+                  ) : (
+                    <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                      {pendingPaths.map((path) => (
+                        <li
+                          className="lan-share-pending-item"
+                          key={path}
+                          style={{
+                            alignItems: "center",
+                            borderBottom: "1px solid var(--soft-border)",
+                            display: "flex",
+                            fontSize: 12,
+                            gap: 6,
+                            padding: "6px 0",
+                          }}
+                        >
+                          {/\.[^./\\]+$/.test(path) ? fileIconFor(path) : <FolderOpen size={12} />}
+                          <span
+                            style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                            title={path}
+                          >
+                            {path.split(/[\\/]/).pop()}
+                          </span>
+                          <button
+                            aria-label="移除"
+                            className="lan-share-pending-remove"
+                            onClick={() => setPendingPaths((current) => current.filter((item) => item !== path))}
+                            title="移除"
+                            type="button"
+                          >
+                            <X size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div className="update-dialog-actions">
+                  <button disabled={pendingPaths.length === 0} onClick={() => setPendingPaths([])} type="button">
+                    清空
+                  </button>
+                  <button className="lan-share-primary" onClick={closePendingDialog} type="button">
+                    关闭
+                  </button>
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )
         : null}
 
       {noteDevice
