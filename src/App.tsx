@@ -2478,6 +2478,7 @@ type LanShareDevice = {
   ip: string;
   port: number;
   lastSeenMs: number;
+  note: string;
 };
 
 type LanTextMessage = {
@@ -2498,6 +2499,9 @@ type LanShareSnapshot = {
   received: LanReceivedFile[];
   boundDeviceId: string | null;
   clipboardSync: boolean;
+  pin: string;
+  receivedDir: string;
+  pendingPin: { deviceId: string; deviceName: string } | null;
   error: string | null;
 };
 
@@ -2567,6 +2571,12 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
   const [boundDeviceId, setBoundDeviceId] = useState<string>("");
+  const [pinDraft, setPinDraft] = useState<string>("");
+  const [pinInput, setPinInput] = useState<string>("");
+  const [pinEmptyCount, setPinEmptyCount] = useState(0);
+  const pinWasPendingRef = useRef(false);
+  const pinSendPendingRef = useRef(false);
+  const pinSendConfirmedRef = useRef(false);
   const transferWasActiveRef = useRef(false);
 
   useEffect(() => {
@@ -2606,10 +2616,38 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     }
   }, [devices, selectedId]);
 
+  // 接收端：PIN 提示消失且传输开始 → 校验成功。
+  useEffect(() => {
+    const pending = Boolean(snapshot?.pendingPin);
+    if (pinWasPendingRef.current && !pending && transfer?.active) {
+      setNotice("PIN 校验成功，开始接收");
+    }
+    pinWasPendingRef.current = pending;
+  }, [snapshot?.pendingPin, transfer?.active]);
+
+  // 发送端：需要 PIN 的传输在真正开始收数据时提示校验成功。
+  useEffect(() => {
+    if (
+      pinSendPendingRef.current &&
+      !pinSendConfirmedRef.current &&
+      transfer?.active &&
+      (transfer.doneBytes ?? 0) > 0
+    ) {
+      pinSendConfirmedRef.current = true;
+      setNotice("PIN 校验成功，开始发送");
+    }
+  }, [transfer?.active, transfer?.doneBytes]);
+
+  // 新的 PIN 请求到达时重置空提交计数。
+  useEffect(() => {
+    setPinEmptyCount(0);
+  }, [snapshot?.pendingPin?.deviceId]);
+
   // 绑定状态以后端为准（持久化在应用数据目录），快照回来后同步到本地状态。
   useEffect(() => {
     setBoundDeviceId(snapshot?.boundDeviceId ?? "");
-  }, [snapshot?.boundDeviceId]);
+    setPinDraft(snapshot?.pin ?? "");
+  }, [snapshot?.boundDeviceId, snapshot?.pin]);
 
   // 绑定设备在线时自动预选，省掉每次手动选设备。
   useEffect(() => {
@@ -2703,7 +2741,14 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
     }
     try {
       await invoke("lan_share_send_files", { deviceId: selected.id, paths: pendingPaths });
-      setNotice(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
+      const needsPin = boundDeviceId !== selected.id && (snapshot?.pin ?? "").trim() !== "";
+      if (needsPin) {
+        pinSendPendingRef.current = true;
+        pinSendConfirmedRef.current = false;
+        setNotice(`已向 ${selected.name} 发起传输，等待对方确认 PIN…`);
+      } else {
+        setNotice(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
+      }
       setPendingPaths([]);
     } catch (error) {
       setNotice(`发送文件失败：${String(error)}`);
@@ -2762,6 +2807,75 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
       setNotice(`已清理 ${removed} 个临时文件`);
     } catch (error) {
       setNotice(`清理失败：${String(error)}`);
+    }
+  };
+
+  const openReceivedDir = async () => {
+    try {
+      await invoke("lan_share_open_received_dir");
+    } catch (error) {
+      setNotice(`打开失败：${String(error)}`);
+    }
+  };
+
+  const openLatestReceived = async () => {
+    try {
+      await invoke("lan_share_open_latest_received");
+    } catch (error) {
+      setNotice(String(error));
+    }
+  };
+
+  const editDeviceNote = async (device: LanShareDevice) => {
+    const next = window.prompt(`给 ${device.name} 设置备注（留空清除）`, device.note || "");
+    if (next === null) {
+      return;
+    }
+    try {
+      await invoke("lan_share_set_device_note", { deviceId: device.id, note: next });
+      setNotice(next.trim() ? "备注已保存" : "备注已清除");
+    } catch (error) {
+      setNotice(`设置备注失败：${String(error)}`);
+    }
+  };
+
+  const savePin = async () => {
+    try {
+      await invoke("lan_share_set_pin", { pin: pinDraft });
+      setNotice(pinDraft.trim() ? "本机 PIN 已保存" : "已停用接收确认");
+    } catch (error) {
+      setNotice(`保存 PIN 失败：${String(error)}`);
+    }
+  };
+
+  const rejectPin = async (reason?: string) => {
+    try {
+      await invoke("lan_share_reject_pin", { reason: reason ?? null });
+      setPinInput("");
+      setPinEmptyCount(0);
+    } catch (error) {
+      setNotice(`拒绝失败：${String(error)}`);
+    }
+  };
+
+  const submitPin = async () => {
+    const value = pinInput.trim();
+    if (!value) {
+      const next = pinEmptyCount + 1;
+      setPinEmptyCount(next);
+      if (next >= 3) {
+        await rejectPin("连续 3 次未输入，已拒绝接收");
+        return;
+      }
+      setNotice(`请输入 PIN（再空 ${3 - next} 次将拒绝接收）`);
+      return;
+    }
+    try {
+      await invoke("lan_share_submit_pin", { pin: value });
+      setPinInput("");
+      setPinEmptyCount(0);
+    } catch (error) {
+      setNotice(`提交 PIN 失败：${String(error)}`);
     }
   };
 
@@ -2827,10 +2941,20 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
                     type="button"
                   >
                     <strong>
-                      {device.name}
+                      {device.note || device.name}
                       {boundDeviceId === device.id ? " ★" : ""}
                     </strong>
-                    <span>{device.os} · {device.ip}</span>
+                    <span>
+                      {device.note ? `${device.name} · ` : ""}
+                      {device.os} · {device.ip}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => void editDeviceNote(device)}
+                    style={{ borderRadius: 6, padding: "0 10px" }}
+                    type="button"
+                  >
+                    备注
                   </button>
                   <button
                     onClick={() => void toggleBind(device.id)}
@@ -2854,6 +2978,49 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
               自动同步剪贴板（仅对绑定设备，手机需在前台）
             </span>
           </label>
+
+          {snapshot.pendingPin ? (
+            <div
+              style={{
+                background: "#fff7e6",
+                border: "1px solid #f5c26b",
+                borderRadius: 6,
+                marginTop: 8,
+                padding: 8,
+              }}
+            >
+              <div style={{ color: "#8a5a00", fontSize: 12 }}>
+                {snapshot.pendingPin.deviceName} 请求发送，需要输入对方 PIN
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                <input
+                  onChange={(event) => setPinInput(event.currentTarget.value)}
+                  placeholder="对方 PIN"
+                  style={{ flex: 1 }}
+                  value={pinInput}
+                />
+                <button onClick={() => void submitPin()} type="button">
+                  确认
+                </button>
+                <button onClick={() => void rejectPin()} type="button">
+                  拒绝
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
+            <span style={{ color: "#666", fontSize: 12 }}>本机 PIN</span>
+            <input
+              onChange={(event) => setPinDraft(event.currentTarget.value)}
+              placeholder="留空表示不启用接收确认"
+              style={{ flex: 1 }}
+              value={pinDraft}
+            />
+            <button onClick={() => void savePin()} type="button">
+              保存
+            </button>
+          </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <textarea
@@ -2881,6 +3048,12 @@ function LanShareToolPage({ tool }: { tool: Tool }) {
               </button>
               <button onClick={() => void cleanTempFiles()} type="button">
                 清理临时文件
+              </button>
+              <button onClick={() => void openReceivedDir()} type="button">
+                打开接收目录
+              </button>
+              <button onClick={() => void openLatestReceived()} type="button">
+                打开最近收到的文件
               </button>
               {notice ? <span className="lan-share-notice">{notice}</span> : null}
             </div>

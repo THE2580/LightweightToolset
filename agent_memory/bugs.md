@@ -1,5 +1,7 @@
 # 活跃风险与约束
 
+- **不要按进程名杀 `lightweight-toolset.exe`（2026-12-02 教训）**：正式版与开发版 exe 同名，`Get-Process` / 任务管理器无法靠进程名区分。开发版 identifier 为 `com.the.lightweight-toolset.dev`、窗口类名 `com.the.lightweight-toolset.dev-*`、路径在 `%TEMP%\lwt-dev`；正式版是 `com.the.lightweight-toolset-*`（无 `.dev`）、路径在安装目录（如 `D:\轻量化工具集\`）。我曾把用户正在用的安装版进程（窗口类名 `com.the.lightweight-toolset-siw`）当成开发版旧实例杀掉。以后：① 杀进程前必须核对窗口类名或可执行路径；② 用户正在运行的安装版一律不动；③ 重启开发环境只用 `%TEMP%\lwt-dev\stop_dev.ps1` 按路径结束，不按进程名批量 kill。
+
 - **帧协议升级后两端必须整体替换（2026-12-01）**：LAN 传输帧从「4 字节长度 + JSON」升级为「4 字节长度 + 1 字节类型 + 载荷」。安卓端 `handleIncoming`/`writeAck`/`writeFileAck`/`sendText` 曾残留旧格式（没有类型字节），表现为电脑端发文件报 `读取失败: failed to fill whole buffer`、电脑→手机剪贴板同步失效。改帧格式时务必全局搜索 `in.readInt()` / `out.writeInt(payload.length)`，统一走 `readJsonFrame` / `writeJsonFrame`。
 
 - **安卓端主题必须用 NoActionBar（2026-12-01 修复）**：`Theme.Material.Light` 自带 ActionBar 并占据屏幕顶部约 336px，会把布局最上面的标题与状态行完全盖住（用户报「设备上方一行字看不见」）。固定口径：`android/app/src/main/AndroidManifest.xml` 用 `@android:style/Theme.Material.Light.NoActionBar`，并在 `MainActivity.buildUi()` 里给根 `ScrollView` 调 `setFitsSystemWindows(true)` 留出状态栏高度；不要改回带 ActionBar 的主题。

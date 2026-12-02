@@ -520,6 +520,42 @@ fn lan_share_clean_temp() -> Result<usize, String> {
     lan_share::clean_temp_files()
 }
 
+/// 局域网互传：用资源管理器打开接收目录。
+#[tauri::command]
+fn lan_share_open_received_dir() -> Result<(), String> {
+    lan_share::open_received_dir()
+}
+
+/// 局域网互传：用资源管理器定位最近收到的文件。
+#[tauri::command]
+fn lan_share_open_latest_received() -> Result<(), String> {
+    lan_share::open_latest_received()
+}
+
+/// 局域网互传：给设备设置备注（空字符串清除）。
+#[tauri::command]
+fn lan_share_set_device_note(device_id: String, note: String) -> Result<(), String> {
+    lan_share::set_device_note(device_id, note)
+}
+
+/// 局域网互传：设置本机 PIN（空字符串表示不启用接收确认）。
+#[tauri::command]
+fn lan_share_set_pin(pin: String) -> Result<(), String> {
+    lan_share::set_pin(pin)
+}
+
+/// 局域网互传：提交接收方输入的对方 PIN。
+#[tauri::command]
+fn lan_share_submit_pin(pin: String) -> Result<(), String> {
+    lan_share::submit_pin(pin)
+}
+
+/// 局域网互传：接收方拒绝本次接收。
+#[tauri::command]
+fn lan_share_reject_pin(reason: Option<String>) -> Result<(), String> {
+    lan_share::reject_pin(reason)
+}
+
 /// 局域网互传：清空接收箱。
 #[tauri::command]
 fn lan_share_clear_inbox() {
@@ -2182,6 +2218,12 @@ pub fn run() {
             lan_share_set_bound_device,
             lan_share_set_clipboard_sync,
             lan_share_clean_temp,
+            lan_share_open_received_dir,
+            lan_share_open_latest_received,
+            lan_share_set_device_note,
+            lan_share_set_pin,
+            lan_share_submit_pin,
+            lan_share_reject_pin,
             lan_share_clear_inbox,
             set_tool_hotkey,
             clear_tool_hotkey,

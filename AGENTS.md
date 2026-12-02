@@ -94,6 +94,7 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - 主程序以管理员权限运行（`requireAdministrator` 清单 `src-tauri/windows-app-manifest.xml`）；按键捕获依赖进程内低级键盘钩子，覆盖同级及更低完整性窗口，UAC 安全桌面与 System 完整性进程不可见。手动启动会走 UAC（本机策略 `ConsentPromptBehaviorAdmin=0` 时静默提权）；开机自启必须走计划任务（见「平台约束与踩坑经验」），不要改回 Run 键。
 - 开发版与正式版必须完全隔离；禁止让开发版复用正式版 identifier、改动正式版数据或自启项。差异与操作要求见「开发版与正式版」。
 - 不绕过 DSH 沙箱或审批；权限不足时说明并等待用户处理。
+- **禁止按进程名结束 `lightweight-toolset.exe`**（2026-12-02 教训）：正式版与开发版 exe 同名，`Get-Process`/任务管理器无法靠进程名区分。开发版 identifier 为 `com.the.lightweight-toolset.dev`、窗口类名 `com.the.lightweight-toolset.dev-*`、运行路径 `%TEMP%\lwt-dev`；正式版是 `com.the.lightweight-toolset-*`（无 `.dev`）、路径在安装目录（如 `D:\轻量化工具集\`）。结束进程前必须核对窗口类名或可执行路径；**用户正在运行的安装版一律不动**；开发版只按 `%TEMP%\lwt-dev` 路径或 `stop_dev.ps1` 结束，不按进程名批量 kill。
 - 保留首次 release 构建产物；`src-tauri/target` 膨胀时只清理可再生的 `target/debug`，禁止 `cargo clean`（会连带删除 release）。
 
 ## 开发版与正式版（差异与注意事项）

@@ -53,7 +53,8 @@ const MAX_BATCH_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const FILE_CHUNK_BYTES: usize = 64 * 1024;
 /// 文件数据读取超时（比文本宽松，避免慢速网络误判失败）。
 const FILE_TIMEOUT: Duration = Duration::from_secs(60);
-const RECEIVED_DIR_NAME: &str = "lan_share_received";
+const DATA_DIR_NAME: &str = "lan_share";
+const RECEIVED_DIR_NAME: &str = "received";
 const RECEIVED_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, Serialize)]
@@ -65,6 +66,9 @@ pub struct LanDevice {
     pub ip: String,
     pub port: u16,
     pub last_seen_ms: u128,
+    /// 本机给该设备起的备注（只存本机，不参与协议）。
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,7 +150,20 @@ pub struct LanShareSnapshot {
     pub bound_device_id: Option<String>,
     /// 剪贴板自动同步开关。
     pub clipboard_sync: bool,
+    /// 本机 PIN（空表示不启用接收确认）。
+    pub pin: String,
+    /// 接收目录绝对路径（供「打开接收目录」按钮展示）。
+    pub received_dir: String,
+    /// 正在等待接收方输入 PIN 的请求。
+    pub pending_pin: Option<PendingPinView>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPinView {
+    pub device_id: String,
+    pub device_name: String,
 }
 
 impl Default for LanShareSnapshot {
@@ -162,6 +179,9 @@ impl Default for LanShareSnapshot {
             received: Vec::new(),
             bound_device_id: None,
             clipboard_sync: false,
+            pin: String::new(),
+            received_dir: String::new(),
+            pending_pin: None,
             error: None,
         }
     }
@@ -188,9 +208,13 @@ struct Session {
     received: Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: std::path::PathBuf,
     storage_dir: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    settings: Arc<Mutex<LanShareSettings>>,
     bound_device_id: Arc<Mutex<Option<String>>>,
     clipboard_sync: Arc<AtomicBool>,
     skip_clipboard: Arc<Mutex<Option<String>>>,
+    /// 等待接收方输入对方 PIN 的请求（设备 id、设备名、用户输入）。
+    pending_pin: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)>,
     send_sockets: Vec<UdpSocket>,
     self_id: String,
     self_name: String,
@@ -394,12 +418,28 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let inbox: Arc<Mutex<Vec<LanTextMessage>>> = Arc::new(Mutex::new(Vec::new()));
     let transfer: Arc<Mutex<Option<TransferState>>> = Arc::new(Mutex::new(None));
     let received: Arc<Mutex<Vec<ReceivedFile>>> = Arc::new(Mutex::new(Vec::new()));
-    let received_dir = storage_dir.join(RECEIVED_DIR_NAME);
+    let data_dir = storage_dir.join(DATA_DIR_NAME);
+    migrate_legacy_layout(
+        &storage_dir,
+        &data_dir,
+        &data_dir.join(RECEIVED_DIR_NAME),
+    );
+    let received_dir = data_dir.join(RECEIVED_DIR_NAME);
     let _ = fs::create_dir_all(&received_dir);
     let stop = Arc::new(AtomicBool::new(false));
-    let bound_device_id = Arc::new(Mutex::new(read_bound_device(&storage_dir)));
-    let clipboard_sync = Arc::new(AtomicBool::new(read_clipboard_sync(&storage_dir)));
+    let settings = Arc::new(Mutex::new(load_settings(&data_dir)));
+    let bound_device_id = Arc::new(Mutex::new(
+        settings.lock().ok().and_then(|value| value.bound_device_id.clone()),
+    ));
+    let clipboard_sync = Arc::new(AtomicBool::new(
+        settings
+            .lock()
+            .map(|value| value.clipboard_sync)
+            .unwrap_or(false),
+    ));
     let skip_clipboard: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let pending_pin: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)> =
+        Arc::new((Mutex::new(None), std::sync::Condvar::new()));
 
     let packet = Packet {
         app: APP_TAG.to_owned(),
@@ -446,6 +486,11 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let tcp_received = Arc::clone(&received);
     let tcp_received_dir = received_dir.clone();
     let tcp_skip = Arc::clone(&skip_clipboard);
+    let tcp_pin = PinContext {
+        pending: Arc::clone(&pending_pin),
+        bound: Arc::clone(&bound_device_id),
+        settings: Arc::clone(&settings),
+    };
     let transfer_thread = thread::Builder::new()
         .name("lan-share-transfer".to_owned())
         .spawn(move || {
@@ -459,6 +504,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                 tcp_received,
                 tcp_received_dir,
                 tcp_skip,
+                tcp_pin,
             )
         })
         .map_err(|error| format!("启动传输线程失败: {error}"))?;
@@ -494,9 +540,12 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         received,
         received_dir,
         storage_dir,
+        data_dir,
+        settings,
         bound_device_id,
         clipboard_sync,
         skip_clipboard,
+        pending_pin,
         send_sockets,
         self_id,
         self_name,
@@ -599,6 +648,7 @@ fn handle_datagram(
             ip: source.ip().to_string(),
             port: packet.port,
             last_seen_ms: now_ms(),
+            note: String::new(),
         },
     );
 }
@@ -648,6 +698,12 @@ struct Frame {
     /// 文本来源：空 = 普通文本，`clipboard` = 剪贴板同步。
     #[serde(default)]
     source: String,
+    /// 未绑定设备传输时需要接收方输入对方 PIN。
+    #[serde(rename = "pinRequired", default)]
+    pin_required: bool,
+    /// PIN 帧携带的值。
+    #[serde(default)]
+    pin: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -673,6 +729,8 @@ fn ack_frame(ok: bool, error: &str) -> Frame {
         index: 0,
         rel_path: String::new(),
         source: String::new(),
+        pin_required: false,
+        pin: String::new(),
     }
 }
 
@@ -692,6 +750,8 @@ fn file_result_frame(kind: &str, name: &str, size: u64, ok: bool, error: &str) -
         index: 0,
         rel_path: String::new(),
         source: String::new(),
+        pin_required: false,
+        pin: String::new(),
     }
 }
 
@@ -711,6 +771,8 @@ fn batch_frame(files: &[BatchFile], total_size: u64) -> Frame {
         index: 0,
         rel_path: String::new(),
         source: String::new(),
+        pin_required: false,
+        pin: String::new(),
     }
 }
 
@@ -774,6 +836,7 @@ fn transfer_loop(
     received: Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: std::path::PathBuf,
     skip_clipboard: Arc<Mutex<Option<String>>>,
+    pin_ctx: PinContext,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
@@ -786,6 +849,7 @@ fn transfer_loop(
                     &received,
                     &received_dir,
                     &skip_clipboard,
+                    &pin_ctx,
                 ) {
                     if let Ok(mut slot) = error.lock() {
                         *slot = Some(message);
@@ -813,6 +877,7 @@ fn handle_incoming(
     received: &Arc<Mutex<Vec<ReceivedFile>>>,
     received_dir: &std::path::Path,
     skip_clipboard: &Arc<Mutex<Option<String>>>,
+    pin_ctx: &PinContext,
 ) -> Result<(), String> {
     // Windows 上非阻塞 listener accept 出的连接会继承非阻塞模式，
     // 直接读会立刻返回 WSAEWOULDBLOCK；必须显式设回阻塞，读超时才生效。
@@ -827,6 +892,13 @@ fn handle_incoming(
     }
     if frame.from == self_id {
         return Ok(());
+    }
+    if frame.pin_required && !pin_ctx.is_bound(&frame.from) {
+        if let Err(message) = pin_ctx.confirm(&mut stream, &frame) {
+            // 接收端（提交 PIN 的一方）也要有提示：写入传输状态，前端会显示错误。
+            set_transfer_error(transfer, "recv", &frame.from_name, "", 0, &message);
+            return Err(message);
+        }
     }
     match frame.kind.as_str() {
         "text" => receive_text(stream, frame, inbox, skip_clipboard),
@@ -1060,6 +1132,269 @@ fn update_transfer_rate(state: &mut TransferState) {
     } else {
         0
     };
+}
+
+/// LAN 互传的本地设置（绑定、剪贴板开关、PIN、设备备注），存 `<数据目录>/lan_share/settings.json`。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct LanShareSettings {
+    #[serde(default, rename = "boundDeviceId")]
+    bound_device_id: Option<String>,
+    #[serde(default, rename = "clipboardSync")]
+    clipboard_sync: bool,
+    #[serde(default)]
+    pin: String,
+    #[serde(default)]
+    notes: BTreeMap<String, String>,
+}
+
+fn settings_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("settings.json")
+}
+
+fn load_settings(data_dir: &std::path::Path) -> LanShareSettings {
+    fs::read_to_string(settings_path(data_dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(data_dir: &std::path::Path, settings: &LanShareSettings) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
+    fs::write(settings_path(data_dir), text).map_err(|error| format!("保存设置失败: {error}"))
+}
+
+/// 把旧布局（数据目录根的 `lan_share_received/` 与两个 txt）迁移到 `lan_share/`。
+fn migrate_legacy_layout(
+    storage_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    received_dir: &std::path::Path,
+) {
+    let _ = fs::create_dir_all(received_dir);
+    let legacy_received = storage_dir.join("lan_share_received");
+    if legacy_received.is_dir() {
+        if let Ok(entries) = fs::read_dir(&legacy_received) {
+            for entry in entries.flatten() {
+                let target = received_dir.join(entry.file_name());
+                if !target.exists() {
+                    let _ = fs::rename(entry.path(), &target);
+                }
+            }
+        }
+        let _ = fs::remove_dir(&legacy_received);
+    }
+    if !settings_path(data_dir).exists() {
+        let mut legacy = LanShareSettings::default();
+        if let Ok(value) = fs::read_to_string(storage_dir.join("lan_share_bound.txt")) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                legacy.bound_device_id = Some(trimmed.to_owned());
+            }
+        }
+        if let Ok(value) = fs::read_to_string(storage_dir.join("lan_share_clipboard_sync.txt")) {
+            legacy.clipboard_sync = value.trim() == "1";
+        }
+        let _ = save_settings(data_dir, &legacy);
+    }
+    let _ = fs::remove_file(storage_dir.join("lan_share_bound.txt"));
+    let _ = fs::remove_file(storage_dir.join("lan_share_clipboard_sync.txt"));
+}
+
+#[derive(Clone, Debug)]
+struct PendingPin {
+    device_id: String,
+    device_name: String,
+    input: Option<String>,
+    rejected: bool,
+    /// 拒绝时给接收端显示的文案（默认「您已拒绝接收」）。
+    reason: Option<String>,
+}
+
+const PIN_WAIT_SECONDS: u64 = 60;
+
+/// PIN / 绑定相关的共享状态（接收线程与发送线程都要用）。
+#[derive(Clone)]
+struct PinContext {
+    pending: Arc<(Mutex<Option<PendingPin>>, std::sync::Condvar)>,
+    bound: Arc<Mutex<Option<String>>>,
+    settings: Arc<Mutex<LanShareSettings>>,
+}
+
+impl PinContext {
+    fn is_bound(&self, device_id: &str) -> bool {
+        self.bound
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .map(|id| id == device_id)
+            .unwrap_or(false)
+    }
+
+    fn own_pin(&self) -> String {
+        self.settings
+            .lock()
+            .map(|value| value.pin.clone())
+            .unwrap_or_default()
+    }
+
+    /// 目标未绑定且本机设置了 PIN 时，需要对方接收方输入本机 PIN。
+    fn needs_pin(&self, device_id: &str) -> bool {
+        !self.is_bound(device_id) && !self.own_pin().is_empty()
+    }
+
+    /// 接收方：等待用户输入对方 PIN，然后发给发送方校验。
+    fn confirm(&self, stream: &mut TcpStream, frame: &Frame) -> Result<(), String> {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut slot) = lock.lock() {
+            *slot = Some(PendingPin {
+                device_id: frame.from.clone(),
+                device_name: frame.from_name.clone(),
+                input: None,
+                rejected: false,
+                reason: None,
+            });
+            cvar.notify_all();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(PIN_WAIT_SECONDS);
+        let mut slot = lock.lock().map_err(|_| "PIN 状态不可用".to_owned())?;
+        let outcome: Option<Option<String>> = loop {
+            if let Some(pending) = slot.as_ref() {
+                if pending.rejected {
+                    break Some(None);
+                }
+                if let Some(value) = pending.input.clone() {
+                    break Some(Some(value));
+                }
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break None;
+            }
+            let (next, _) = cvar
+                .wait_timeout(slot, deadline - now)
+                .map_err(|_| "PIN 等待失败".to_owned())?;
+            slot = next;
+        };
+        let rejected_text = slot.as_ref().and_then(|pending| pending.reason.clone());
+        *slot = None;
+        cvar.notify_all();
+        drop(slot);
+        let pin = match outcome {
+            Some(Some(value)) if !value.is_empty() => value,
+            rejected => {
+                // 显式回失败结果，避免发送方只看到连接关闭；发送方统一看「对方未确认接收」。
+                let mut result = control_frame("pin_result");
+                result.ok = false;
+                result.error = "对方未确认接收".to_owned();
+                let _ = write_frame(stream, &serde_json::to_vec(&result).unwrap_or_default());
+                return Err(match rejected {
+                    Some(None) => rejected_text.unwrap_or_else(|| "您已拒绝接收".to_owned()),
+                    _ => "等待 PIN 超时".to_owned(),
+                });
+            }
+        };
+        let mut pin_frame = control_frame("pin");
+        pin_frame.pin = pin;
+        let bytes = serde_json::to_vec(&pin_frame).map_err(|error| error.to_string())?;
+        write_frame(stream, &bytes)?;
+        let payload = read_frame(stream)?;
+        let result = serde_json::from_slice::<Frame>(&payload)
+            .map_err(|error| format!("PIN 回执解析失败: {error}"))?;
+        if result.kind != "pin_result" || !result.ok {
+            return Err(if result.error.is_empty() {
+                "PIN 错误".to_owned()
+            } else {
+                result.error
+            });
+        }
+        Ok(())
+    }
+
+    /// 发送方：读取对端回执；若对端先发 PIN 帧则校验并回结果，再读真正的 ack。
+    fn await_ack(&self, stream: &mut TcpStream, expected_kind: &str) -> Result<Frame, String> {
+        let own_pin = self.own_pin();
+        let mut payload = read_frame(stream)?;
+        let mut reply = serde_json::from_slice::<Frame>(&payload)
+            .map_err(|error| format!("回执解析失败: {error}"))?;
+        if reply.kind == "pin" {
+            let ok = !own_pin.is_empty() && reply.pin == own_pin;
+            let mut result = control_frame("pin_result");
+            result.ok = ok;
+            result.error = if ok { String::new() } else { "PIN 错误".to_owned() };
+            let bytes = serde_json::to_vec(&result).map_err(|error| error.to_string())?;
+            write_frame(stream, &bytes)?;
+            if !ok {
+                return Err("对方 PIN 校验失败".to_owned());
+            }
+            payload = read_frame(stream)?;
+            reply = serde_json::from_slice::<Frame>(&payload)
+                .map_err(|error| format!("回执解析失败: {error}"))?;
+        }
+        if reply.kind == "pin_result" && !reply.ok {
+            return Err(if reply.error.is_empty() {
+                "对方未确认接收".to_owned()
+            } else {
+                reply.error
+            });
+        }
+        if reply.kind != expected_kind {
+            return Err(format!("期望 {expected_kind}，收到 {}", reply.kind));
+        }
+        Ok(reply)
+    }
+}
+
+fn control_frame(kind: &str) -> Frame {
+    Frame {
+        app: APP_TAG.to_owned(),
+        proto: PROTO_VERSION,
+        kind: kind.to_owned(),
+        from: String::new(),
+        from_name: String::new(),
+        text: String::new(),
+        ok: false,
+        error: String::new(),
+        name: String::new(),
+        size: 0,
+        files: Vec::new(),
+        index: 0,
+        rel_path: String::new(),
+        source: String::new(),
+        pin_required: false,
+        pin: String::new(),
+    }
+}
+
+/// 接收方提交输入的 PIN（前端调用）。
+pub fn submit_pin(pin: String) -> Result<(), String> {
+    let trimmed = pin.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("请输入 PIN".to_owned());
+    }
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let (lock, cvar) = &*current.pending_pin;
+    if let Ok(mut slot) = lock.lock() {
+        if let Some(pending) = slot.as_mut() {
+            pending.input = Some(trimmed);
+            cvar.notify_all();
+        }
+    }
+    Ok(())
+}
+
+/// 接收方拒绝本次接收（reason 用于接收端自己的提示文案）。
+pub fn reject_pin(reason: Option<String>) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let (lock, cvar) = &*current.pending_pin;
+    if let Ok(mut slot) = lock.lock() {
+        if let Some(pending) = slot.as_mut() {
+            pending.rejected = true;
+            pending.reason = reason.filter(|value| !value.trim().is_empty());
+            cvar.notify_all();
+        }
+    }
+    Ok(())
 }
 
 fn set_transfer_error(
@@ -1452,7 +1787,7 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT_BYTES {
         return Err("文本过长".to_owned());
     }
-    let (address, self_id, self_name) = {
+    let (address, self_id, self_name, pin_ctx) = {
         let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
         let current = guard.as_ref().ok_or("局域网互传未开启")?;
         let table = current.devices.lock().map_err(|_| "设备表不可用")?;
@@ -1465,6 +1800,11 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
             SocketAddr::from((ip, TRANSFER_PORT)),
             current.self_id.clone(),
             current.self_name.clone(),
+            PinContext {
+                pending: Arc::clone(&current.pending_pin),
+                bound: Arc::clone(&current.bound_device_id),
+                settings: Arc::clone(&current.settings),
+            },
         )
     };
 
@@ -1487,16 +1827,13 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
         index: 0,
         rel_path: String::new(),
         source: String::new(),
+        pin_required: pin_ctx.needs_pin(device_id),
+        pin: String::new(),
     };
     let payload = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &payload)?;
 
-    let ack_payload = read_frame(&mut stream)?;
-    let ack = serde_json::from_slice::<Frame>(&ack_payload)
-        .map_err(|error| format!("回执解析失败: {error}"))?;
-    if ack.kind != "ack" {
-        return Err("对方未确认".to_owned());
-    }
+    let ack = pin_ctx.await_ack(&mut stream, "ack")?;
     if !ack.ok {
         return Err(if ack.error.is_empty() {
             "对方拒收".to_owned()
@@ -1526,7 +1863,7 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "file.bin".to_owned());
 
-    let (address, self_id, self_name, transfer, peer_name) = {
+    let (address, self_id, self_name, transfer, peer_name, pin_ctx, pin_required) = {
         let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
         let current = guard.as_ref().ok_or("局域网互传未开启")?;
         if let Ok(slot) = current.transfer.lock() {
@@ -1537,12 +1874,20 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
         let table = current.devices.lock().map_err(|_| "设备表不可用")?;
         let device = table.get(device_id).ok_or("设备已离线")?;
         let ip = device.ip.parse::<Ipv4Addr>().map_err(|_| "设备地址无效")?;
+        let pin_ctx = PinContext {
+            pending: Arc::clone(&current.pending_pin),
+            bound: Arc::clone(&current.bound_device_id),
+            settings: Arc::clone(&current.settings),
+        };
+        let pin_required = pin_ctx.needs_pin(device_id);
         (
             SocketAddr::from((ip, TRANSFER_PORT)),
             current.self_id.clone(),
             current.self_name.clone(),
             Arc::clone(&current.transfer),
             device.name.clone(),
+            pin_ctx,
+            pin_required,
         )
     };
 
@@ -1553,6 +1898,7 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
 
     let path = path.to_owned();
     let sender_transfer = Arc::clone(&transfer);
+    let sender_pin = pin_ctx.clone();
     let sender_name = name.clone();
     let sender_peer = peer_name.clone();
     let fail_transfer = Arc::clone(&transfer);
@@ -1569,6 +1915,8 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
                 &sender_name,
                 size,
                 &sender_transfer,
+                &sender_pin,
+                pin_required,
             ) {
                 set_transfer_error(
                     &sender_transfer,
@@ -1596,6 +1944,8 @@ fn do_send_file(
     name: &str,
     size: u64,
     transfer: &Arc<Mutex<Option<TransferState>>>,
+    pin_ctx: &PinContext,
+    pin_required: bool,
 ) -> Result<(), String> {
     let mut stream = connect_with_local_source(address)?;
     let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
@@ -1616,14 +1966,14 @@ fn do_send_file(
         index: 0,
         rel_path: String::new(),
         source: String::new(),
+        pin_required,
+        pin: String::new(),
     };
     let bytes = serde_json::to_vec(&offer).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
 
-    let reply_payload = read_frame(&mut stream)?;
-    let reply = serde_json::from_slice::<Frame>(&reply_payload)
-        .map_err(|error| format!("回执解析失败: {error}"))?;
-    if reply.kind != "file_ack" || !reply.ok {
+    let reply = pin_ctx.await_ack(&mut stream, "file_ack")?;
+    if !reply.ok {
         return Err(if reply.error.is_empty() {
             "对方拒收".to_owned()
         } else {
@@ -1735,7 +2085,7 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
         format!("{} 个文件", entries.len())
     };
 
-    let (address, self_id, self_name, transfer, peer_name) = {
+    let (address, self_id, self_name, transfer, peer_name, pin_ctx, pin_required) = {
         let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
         let current = guard.as_ref().ok_or("局域网互传未开启")?;
         if let Ok(slot) = current.transfer.lock() {
@@ -1746,12 +2096,20 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
         let table = current.devices.lock().map_err(|_| "设备表不可用")?;
         let device = table.get(device_id).ok_or("设备已离线")?;
         let ip = device.ip.parse::<Ipv4Addr>().map_err(|_| "设备地址无效")?;
+        let pin_ctx = PinContext {
+            pending: Arc::clone(&current.pending_pin),
+            bound: Arc::clone(&current.bound_device_id),
+            settings: Arc::clone(&current.settings),
+        };
+        let pin_required = pin_ctx.needs_pin(device_id);
         (
             SocketAddr::from((ip, TRANSFER_PORT)),
             current.self_id.clone(),
             current.self_name.clone(),
             Arc::clone(&current.transfer),
             device.name.clone(),
+            pin_ctx,
+            pin_required,
         )
     };
 
@@ -1762,6 +2120,7 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
     }
 
     let sender_transfer = Arc::clone(&transfer);
+    let sender_pin = pin_ctx.clone();
     let sender_peer = peer_name.clone();
     let sender_label = label.clone();
     let fail_transfer = Arc::clone(&transfer);
@@ -1776,6 +2135,8 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
                 &self_name,
                 &entries,
                 &sender_transfer,
+                &sender_pin,
+                pin_required,
             ) {
                 set_transfer_error(
                     &sender_transfer,
@@ -1801,6 +2162,8 @@ fn do_send_files(
     self_name: &str,
     entries: &[SendEntry],
     transfer: &Arc<Mutex<Option<TransferState>>>,
+    pin_ctx: &PinContext,
+    pin_required: bool,
 ) -> Result<(), String> {
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
     let mut stream = connect_with_local_source(address)?;
@@ -1814,14 +2177,13 @@ fn do_send_files(
             size: entry.size,
         })
         .collect();
-    let batch = batch_frame(&files, total);
+    let mut batch = batch_frame(&files, total);
+    batch.pin_required = pin_required;
     let bytes = serde_json::to_vec(&batch).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
 
-    let reply_payload = read_frame(&mut stream)?;
-    let reply = serde_json::from_slice::<Frame>(&reply_payload)
-        .map_err(|error| format!("回执解析失败: {error}"))?;
-    if reply.kind != "batch_ack" || !reply.ok {
+    let reply = pin_ctx.await_ack(&mut stream, "batch_ack")?;
+    if !reply.ok {
         return Err(if reply.error.is_empty() {
             "对方拒收".to_owned()
         } else {
@@ -1852,6 +2214,8 @@ fn do_send_files(
             index,
             rel_path: entry.rel_path.clone(),
             source: String::new(),
+            pin_required: false,
+            pin: String::new(),
         };
         let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
         write_frame(&mut stream, &bytes)?;
@@ -1905,26 +2269,9 @@ pub fn clear_inbox() {
 
 // ---- 剪贴板同步（仅绑定设备） ----
 
-fn bound_file(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join("lan_share_bound.txt")
-}
 
-fn clipboard_sync_file(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join("lan_share_clipboard_sync.txt")
-}
 
-fn read_bound_device(dir: &std::path::Path) -> Option<String> {
-    fs::read_to_string(bound_file(dir))
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
 
-fn read_clipboard_sync(dir: &std::path::Path) -> bool {
-    fs::read_to_string(clipboard_sync_file(dir))
-        .map(|value| value.trim() == "1")
-        .unwrap_or(false)
-}
 
 pub fn set_bound_device(device_id: Option<String>) -> Result<(), String> {
     let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
@@ -1935,27 +2282,130 @@ pub fn set_bound_device(device_id: Option<String>) -> Result<(), String> {
     if let Ok(mut slot) = current.bound_device_id.lock() {
         *slot = normalized.clone();
     }
-    match &normalized {
-        Some(id) => {
-            fs::write(bound_file(&current.storage_dir), id)
-                .map_err(|error| format!("保存绑定设备失败: {error}"))?;
-        }
-        None => {
-            let _ = fs::remove_file(bound_file(&current.storage_dir));
-        }
-    }
-    Ok(())
+    // 先写回内存（快照读内存），再落盘，避免设置要重启工具才生效。
+    let snapshot = {
+        let mut slot = current.settings.lock().map_err(|_| "设置不可用")?;
+        slot.bound_device_id = normalized;
+        slot.clone()
+    };
+    save_settings(&current.data_dir, &snapshot)
 }
 
 pub fn set_clipboard_sync(enabled: bool) -> Result<(), String> {
     let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
     let current = guard.as_ref().ok_or("局域网互传未开启")?;
     current.clipboard_sync.store(enabled, Ordering::Release);
-    fs::write(
-        clipboard_sync_file(&current.storage_dir),
-        if enabled { "1" } else { "0" },
-    )
-    .map_err(|error| format!("保存剪贴板同步设置失败: {error}"))?;
+    let snapshot = {
+        let mut slot = current.settings.lock().map_err(|_| "设置不可用")?;
+        slot.clipboard_sync = enabled;
+        slot.clone()
+    };
+    save_settings(&current.data_dir, &snapshot)
+}
+
+/// 设置本机 PIN（空字符串表示不启用接收确认）。
+pub fn set_pin(pin: String) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let normalized = pin.trim().to_owned();
+    let snapshot = {
+        let mut slot = current.settings.lock().map_err(|_| "设置不可用")?;
+        slot.pin = normalized;
+        slot.clone()
+    };
+    save_settings(&current.data_dir, &snapshot)
+}
+
+/// 给在线设备设置备注（空字符串表示清除备注）。
+pub fn set_device_note(device_id: String, note: String) -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let key = device_id.trim().to_owned();
+    if key.is_empty() {
+        return Err("设备 id 为空".to_owned());
+    }
+    let trimmed = note.trim();
+    let snapshot = {
+        let mut slot = current.settings.lock().map_err(|_| "设置不可用")?;
+        if trimmed.is_empty() {
+            slot.notes.remove(&key);
+        } else {
+            slot.notes.insert(key, trimmed.to_owned());
+        }
+        slot.clone()
+    };
+    save_settings(&current.data_dir, &snapshot)
+}
+
+/// 用资源管理器定位最近收到的文件。
+pub fn open_latest_received() -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let latest = current
+        .received
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().max_by_key(|file| file.received_at_ms).cloned());
+    let Some(file) = latest else {
+        return Err("还没有收到的文件".to_owned());
+    };
+    if !std::path::Path::new(&file.path).exists() {
+        return Err("最近接收的文件已被移动或删除".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        open_folder_and_select(&file.path)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+    }
+    Ok(())
+}
+
+/// 用资源管理器打开文件所在目录并选中该文件（explorer /select 的参数在进程调用下不稳定）。
+#[cfg(windows)]
+fn open_folder_and_select(path: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut attributes = 0u32;
+        let parsed = SHParseDisplayName(wide.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, &mut attributes);
+        if parsed < 0 || pidl.is_null() {
+            CoUninitialize();
+            return Err(format!("定位文件失败: 0x{:08X}", parsed as u32));
+        }
+        let opened = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+        ILFree(pidl);
+        CoUninitialize();
+        if opened < 0 {
+            return Err(format!("打开文件位置失败: 0x{:08X}", opened as u32));
+        }
+    }
+    Ok(())
+}
+
+/// 用资源管理器打开接收目录。
+pub fn open_received_dir() -> Result<(), String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let dir = current.received_dir.clone();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| format!("打开目录失败: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+    }
     Ok(())
 }
 
@@ -2037,6 +2487,8 @@ fn send_text_to_device(
         index: 0,
         rel_path: String::new(),
         source: source.to_owned(),
+        pin_required: false,
+        pin: String::new(),
     };
     let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
@@ -2152,11 +2604,21 @@ pub fn snapshot() -> LanShareSnapshot {
     let Some(current) = guard.as_ref() else {
         return LanShareSnapshot::default();
     };
-    let devices = current
+    let mut devices: Vec<LanDevice> = current
         .devices
         .lock()
         .map(|table| table.values().cloned().collect())
         .unwrap_or_default();
+    let notes = current
+        .settings
+        .lock()
+        .map(|value| value.notes.clone())
+        .unwrap_or_default();
+    for device in &mut devices {
+        if let Some(note) = notes.get(&device.id) {
+            device.note = note.clone();
+        }
+    }
     let error = current.error.lock().ok().and_then(|slot| slot.clone());
     let inbox = current
         .inbox
@@ -2192,6 +2654,23 @@ pub fn snapshot() -> LanShareSnapshot {
         received,
         bound_device_id,
         clipboard_sync: current.clipboard_sync.load(Ordering::Acquire),
+        pin: current
+            .settings
+            .lock()
+            .map(|value| value.pin.clone())
+            .unwrap_or_default(),
+        received_dir: current.received_dir.to_string_lossy().to_string(),
+        pending_pin: current
+            .pending_pin
+            .0
+            .lock()
+            .ok()
+            .and_then(|slot| {
+                slot.as_ref().map(|pending| PendingPinView {
+                    device_id: pending.device_id.clone(),
+                    device_name: pending.device_name.clone(),
+                })
+            }),
         error,
     }
 }

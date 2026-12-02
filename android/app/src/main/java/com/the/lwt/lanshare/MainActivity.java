@@ -1,8 +1,10 @@
 package com.the.lwt.lanshare;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -15,6 +17,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.Log;
@@ -26,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.MimeTypeMap;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -35,8 +40,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.Inet4Address;
@@ -48,6 +55,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Collections;
@@ -84,6 +93,7 @@ public class MainActivity extends Activity {
     private static final int FILE_CHUNK = 64 * 1024;
     private static final int RECEIVED_LIMIT = 100;
     private static final int REQUEST_PICK_FILE = 1001;
+    private static final int REQUEST_PICK_DIR = 1002;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Peer> peers = Collections.synchronizedMap(new LinkedHashMap<>());
@@ -422,6 +432,21 @@ public class MainActivity extends Activity {
         cleanTempButton.setOnClickListener(v -> cleanTempFiles());
         column.addView(cleanTempButton);
 
+        Button openLatestButton = new Button(this);
+        openLatestButton.setText("打开最近收到的文件");
+        openLatestButton.setOnClickListener(v -> openLatestFile());
+        column.addView(openLatestButton);
+
+        Button openDirButton = new Button(this);
+        openDirButton.setText("打开接收根目录");
+        openDirButton.setOnClickListener(v -> openReceivedDir());
+        column.addView(openDirButton);
+
+        Button pinButton = new Button(this);
+        pinButton.setText("设置 PIN");
+        pinButton.setOnClickListener(v -> promptPin());
+        column.addView(pinButton);
+
         bindButton = new Button(this);
         bindButton.setText("绑定选中设备");
         bindButton.setOnClickListener(v -> toggleBind());
@@ -522,8 +547,14 @@ public class MainActivity extends Activity {
                 Peer peer = entry.getValue();
                 Button button = new Button(this);
                 button.setAllCaps(false);
-                button.setText(peer.name + (id.equals(boundPeerId) ? " ★" : "")
-                        + "\n" + peer.os + " · " + peer.ip);
+                String note = noteOf(id);
+                button.setText((note.isEmpty() ? peer.name : note)
+                        + (id.equals(boundPeerId) ? " ★" : "")
+                        + "\n" + (note.isEmpty() ? "" : peer.name + " · ") + peer.os + " · " + peer.ip);
+                button.setOnLongClickListener(v -> {
+                    promptNote(id, peer);
+                    return true;
+                });
                 boolean isSelected = id.equals(selectedPeerId);
                 if (isSelected) {
                     selectedStillOnline = true;
@@ -861,6 +892,12 @@ public class MainActivity extends Activity {
                 return;
             }
             String type = json.optString("type");
+            if (json.optBoolean("pinRequired")
+                    && !json.optString("from").equals(boundPeerId)) {
+                if (!confirmPin(in, out, json)) {
+                    return;
+                }
+            }
             if ("text".equals(type)) {
                 String text = json.optString("text");
                 if ("clipboard".equals(json.optString("source"))) {
@@ -913,34 +950,33 @@ public class MainActivity extends Activity {
         writeFileAck(out, "file_ack", name, size, true, "");
         client.setSoTimeout(60000);
 
-        File dir = receivedDir();
-        File categoryDir = new File(dir, categoryDir(name));
-        if (!categoryDir.exists()) {
-            categoryDir.mkdirs();
-        }
-        File target = uniqueFile(categoryDir, name);
-        File temp = new File(categoryDir, target.getName() + ".part");
+        File temp = new File(tmpDir(), "recv-" + System.currentTimeMillis() + "-" + name + ".part");
         long startedAt = System.currentTimeMillis();
         long done = 0;
         String failure = null;
+        Uri published = null;
         try (FileOutputStream fos = new FileOutputStream(temp)) {
             done = receiveStream(in, fos, size, 0, startedAt, name, size);
             fos.flush();
         } catch (Exception error) {
             failure = error.toString();
         }
-        if (failure == null && !temp.renameTo(target)) {
-            failure = "保存文件失败";
+        if (failure == null) {
+            try {
+                published = publishToDownloads(temp, name);
+            } catch (Exception error) {
+                failure = error.toString();
+            }
         }
+        temp.delete();
         if (failure != null) {
-            temp.delete();
             writeFileAck(out, "file_done", name, 0, false, failure);
             finishProgress("recv", name, size, done, false, failure, startedAt);
             return;
         }
         synchronized (receivedFiles) {
-            receivedFiles.add(new ReceivedFile(name, target.getAbsolutePath(), size, fromName,
-                    System.currentTimeMillis()));
+            receivedFiles.add(new ReceivedFile(name, published != null ? published.toString() : "",
+                    size, fromName, System.currentTimeMillis()));
             while (receivedFiles.size() > RECEIVED_LIMIT) {
                 receivedFiles.remove(0);
             }
@@ -969,7 +1005,6 @@ public class MainActivity extends Activity {
         client.setSoTimeout(60000);
         long startedAt = System.currentTimeMillis();
         String fromName = batch.optString("fromName", "未知设备");
-        File dir = receivedDir();
         long doneTotal = 0;
         try {
             for (int index = 0; index < files.length(); index++) {
@@ -983,27 +1018,21 @@ public class MainActivity extends Activity {
                 String displayName = sanitizeFileName(rel);
                 writeJsonFrame(out, fileAckJson("file_ack", displayName, size, true, ""));
 
-                boolean folderTransfer = rel.contains("/") || rel.contains("\\");
-                File base = folderTransfer ? new File(dir, "文件夹") : new File(dir, categoryDir(rel));
-                if (!base.exists()) {
-                    base.mkdirs();
-                }
-                File target = uniqueRelative(base, sanitizeRelative(rel));
-                File parent = target.getParentFile();
-                if (parent != null && !parent.exists()) {
-                    parent.mkdirs();
-                }
-                File temp = new File(target.getAbsolutePath() + ".part");
+                File temp = new File(tmpDir(),
+                        "recv-" + System.currentTimeMillis() + "-" + displayName + ".part");
                 try (FileOutputStream fos = new FileOutputStream(temp)) {
                     doneTotal = receiveStream(in, fos, size, doneTotal, startedAt, rel, total);
                     fos.flush();
                 }
-                if (!temp.renameTo(target)) {
-                    throw new IOException("保存文件失败");
+                Uri published;
+                try {
+                    published = publishToDownloads(temp, rel);
+                } finally {
+                    temp.delete();
                 }
                 writeJsonFrame(out, fileAckJson("file_done", displayName, size, true, ""));
                 synchronized (receivedFiles) {
-                    receivedFiles.add(new ReceivedFile(displayName, target.getAbsolutePath(), size,
+                    receivedFiles.add(new ReceivedFile(displayName, published.toString(), size,
                             fromName, System.currentTimeMillis()));
                     while (receivedFiles.size() > RECEIVED_LIMIT) {
                         receivedFiles.remove(0);
@@ -1185,6 +1214,200 @@ public class MainActivity extends Activity {
         return minutes + " 分 " + Math.round(seconds - minutes * 60) + " 秒";
     }
 
+    // ---- 备注 / PIN ----
+
+    private String noteOf(String id) {
+        String json = prefs().getString("notes", "");
+        if (json.isEmpty()) {
+            return "";
+        }
+        try {
+            return new JSONObject(json).optString(id, "");
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    private void setNote(String id, String note) {
+        try {
+            JSONObject notes = new JSONObject(prefs().getString("notes", "{}"));
+            if (note.trim().isEmpty()) {
+                notes.remove(id);
+            } else {
+                notes.put(id, note.trim());
+            }
+            prefs().edit().putString("notes", notes.toString()).apply();
+        } catch (Exception ignored) {
+        }
+        refreshUi();
+    }
+
+    private void promptNote(String id, Peer peer) {
+        EditText input = new EditText(this);
+        input.setText(noteOf(id));
+        new AlertDialog.Builder(this)
+                .setTitle("备注：" + peer.name)
+                .setView(input)
+                .setPositiveButton("保存", (dialog, which) -> setNote(id, input.getText().toString()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void promptPin() {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(prefs().getString("pin", ""));
+        new AlertDialog.Builder(this)
+                .setTitle("设置本机 PIN")
+                .setMessage("留空表示不启用接收确认；未绑定设备给你发送时需要输入你的 PIN。")
+                .setView(input)
+                .setPositiveButton("保存", (dialog, which) -> {
+                    prefs().edit().putString("pin", input.getText().toString().trim()).apply();
+                    toast("PIN 已保存");
+                    refreshUi();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 发送方：读回执；对端先发 PIN 帧时校验并回结果，再读真正的 ack。 */
+    private JSONObject awaitAck(DataInputStream in, DataOutputStream out, String expectedType)
+            throws IOException {
+        boolean pinUsed = false;
+        try {
+            JSONObject reply = readJsonFrame(in);
+            if ("pin".equals(reply.optString("type"))) {
+                String myPin = prefs().getString("pin", "");
+                boolean ok = !myPin.isEmpty() && myPin.equals(reply.optString("pin"));
+                JSONObject result = new JSONObject();
+                result.put("app", APP_TAG);
+                result.put("proto", PROTO);
+                result.put("type", "pin_result");
+                result.put("ok", ok);
+                result.put("error", ok ? "" : "PIN 错误");
+                writeJsonFrame(out, result);
+                if (!ok) {
+                    throw new IOException("对方 PIN 校验失败");
+                }
+                reply = readJsonFrame(in);
+                pinUsed = true;
+            }
+            if ("pin_result".equals(reply.optString("type")) && !reply.optBoolean("ok")) {
+                throw new IOException(reply.optString("error", "对方未确认接收"));
+            }
+            if (!expectedType.equals(reply.optString("type"))) {
+                throw new IOException("期望 " + expectedType + "，收到 " + reply.optString("type"));
+            }
+            if (pinUsed) {
+                runOnUiThread(() -> toast("PIN 校验成功，开始发送"));
+            }
+            return reply;
+        } catch (JSONException error) {
+            throw new IOException("回执解析失败", error);
+        }
+    }
+
+    /** 取异常的可读信息，避免把 java.io.IOException 之类类名展示给用户。 */
+    private static String friendlyError(Exception error) {
+        String message = error.getMessage();
+        if (message != null && !message.isEmpty()) {
+            return message;
+        }
+        return error.toString();
+    }
+
+    private void writePinResult(DataOutputStream out, boolean ok, String error) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("app", APP_TAG);
+            result.put("proto", PROTO);
+            result.put("type", "pin_result");
+            result.put("ok", ok);
+            result.put("error", error);
+            writeJsonFrame(out, result);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 接收方：等用户输入对方 PIN 并让发送方校验。 */
+    private boolean confirmPin(DataInputStream in, DataOutputStream out, JSONObject json)
+            throws IOException {
+        String deviceName = json.optString("fromName", "未知设备");
+        int emptyCount = 0;
+        while (true) {
+            final String[] input = new String[1];
+            final CountDownLatch latch = new CountDownLatch(1);
+            runOnUiThread(() -> {
+                EditText field = new EditText(this);
+                field.setInputType(InputType.TYPE_CLASS_NUMBER);
+                new AlertDialog.Builder(this)
+                        .setTitle(deviceName + " 请求发送")
+                        .setMessage("请输入对方 PIN 才能接收")
+                        .setView(field)
+                        .setPositiveButton("确认", (dialog, which) -> {
+                            input[0] = field.getText().toString().trim();
+                            latch.countDown();
+                        })
+                        .setNegativeButton("拒绝", (dialog, which) -> {
+                            input[0] = null;
+                            latch.countDown();
+                        })
+                        .setOnCancelListener(dialog -> {
+                            input[0] = null;
+                            latch.countDown();
+                        })
+                        .show();
+            });
+            try {
+                if (!latch.await(60, TimeUnit.SECONDS)) {
+                    writePinResult(out, false, "对方未确认接收");
+                    runOnUiThread(() -> toast("等待 PIN 超时"));
+                    return false;
+                }
+                if (input[0] == null) {
+                    writePinResult(out, false, "对方未确认接收");
+                    runOnUiThread(() -> toast("您已拒绝接收"));
+                    return false;
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                writePinResult(out, false, "对方未确认接收");
+                return false;
+            }
+            String value = input[0];
+            if (value.isEmpty()) {
+                emptyCount++;
+                if (emptyCount >= 3) {
+                    writePinResult(out, false, "对方未确认接收");
+                    runOnUiThread(() -> toast("连续 3 次未输入，已拒绝接收"));
+                    return false;
+                }
+                final int remaining = 3 - emptyCount;
+                runOnUiThread(() -> toast("请输入 PIN（再空 " + remaining + " 次将拒绝接收）"));
+                continue;
+            }
+            try {
+                JSONObject pinFrame = new JSONObject();
+                pinFrame.put("app", APP_TAG);
+                pinFrame.put("proto", PROTO);
+                pinFrame.put("type", "pin");
+                pinFrame.put("pin", value);
+                writeJsonFrame(out, pinFrame);
+                JSONObject result = readJsonFrame(in);
+                boolean ok = "pin_result".equals(result.optString("type"))
+                        && result.optBoolean("ok");
+                if (!ok) {
+                    runOnUiThread(() -> toast("PIN 错误"));
+                } else {
+                    runOnUiThread(() -> toast("PIN 校验成功，开始接收"));
+                }
+                return ok;
+            } catch (JSONException error) {
+                throw new IOException("PIN 握手失败", error);
+            }
+        }
+    }
+
     /** 按后缀给接收方分类目录。 */
     private static String categoryDir(String fileName) {
         String lower = fileName.toLowerCase(Locale.ROOT);
@@ -1210,7 +1433,7 @@ public class MainActivity extends Activity {
 
     /** 清理接收目录下失败的 .part 临时文件与空目录。 */
     private void cleanTempFiles() {
-        File dir = receivedDir();
+        File dir = tmpDir();
         int[] removed = {0};
         cleanPartFiles(dir, removed, true);
         toast("已清理 " + removed[0] + " 个临时文件");
@@ -1234,6 +1457,153 @@ public class MainActivity extends Activity {
                     removed[0]++;
                 }
             }
+        }
+    }
+
+    /** 传输中的临时文件目录（应用私有），完成后发布到公共 Downloads。 */
+    private File tmpDir() {
+        File base = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        File dir = new File(base, "lwt-lan-share/tmp");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    /** 生成不冲突的下载文件名，冲突时保留后缀加序号（file (1).png）。 */
+    private String uniqueDisplayName(String relative, String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String extension = dot > 0 ? fileName.substring(dot) : "";
+        for (int index = 0; index < 100; index++) {
+            String candidate = index == 0 ? fileName : stem + " (" + index + ")" + extension;
+            if (!downloadNameExists(relative, candidate)) {
+                return candidate;
+            }
+        }
+        return System.currentTimeMillis() + "-" + fileName;
+    }
+
+    private boolean downloadNameExists(String relative, String name) {
+        String path = relative.endsWith("/") ? relative : relative + "/";
+        String selection = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND "
+                + MediaStore.MediaColumns.DISPLAY_NAME + "=?";
+        try (Cursor cursor = getContentResolver().query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.MediaColumns._ID},
+                selection,
+                new String[]{path, name},
+                null)) {
+            return cursor != null && cursor.moveToFirst();
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    /** 把临时文件发布到公共 `Downloads/局域网互传/<分类或 文件夹/目录>/`，返回 MediaStore uri。 */
+    private Uri publishToDownloads(File temp, String relPath) throws IOException {
+        String sanitized = sanitizeRelative(relPath);
+        boolean folderTransfer = relPath.contains("/") || relPath.contains("\\");
+        int slash = sanitized.lastIndexOf('/');
+        String dirPart = slash >= 0 ? sanitized.substring(0, slash) : "";
+        String fileName = slash >= 0 ? sanitized.substring(slash + 1) : sanitized;
+        if (fileName.isEmpty()) {
+            fileName = "received_file";
+        }
+        String relative = "Download/局域网互传/"
+                + (folderTransfer ? "文件夹" : categoryDir(relPath));
+        if (!dirPart.isEmpty()) {
+            relative += "/" + dirPart;
+        }
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueDisplayName(relative, fileName));
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(fileName));
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relative);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri created = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (created == null) {
+            throw new IOException("无法创建下载文件");
+        }
+        try (OutputStream output = getContentResolver().openOutputStream(created);
+                FileInputStream input = new FileInputStream(temp)) {
+            if (output == null) {
+                throw new IOException("无法写入下载文件");
+            }
+            byte[] buffer = new byte[FILE_CHUNK];
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                output.write(buffer, 0, read);
+            }
+            output.flush();
+        }
+        values.clear();
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        getContentResolver().update(created, values, null, null);
+        return created;
+    }
+
+    private static String mimeTypeFor(String fileName) {
+        String extension = MimeTypeMap.getFileExtensionFromUrl(fileName.replace(' ', '_'));
+        String mime = extension == null
+                ? null
+                : MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));
+        return mime != null ? mime : "application/octet-stream";
+    }
+
+    /** 打开接收根目录：优先用已授权的 SAF 目录，首次点击时让用户授权。 */
+    private void openReceivedDir() {
+        String saved = prefs().getString("tree_uri", "");
+        Uri tree = saved.isEmpty() ? null : Uri.parse(saved);
+        if (tree != null) {
+            if (tryOpenDirectory(tree)) {
+                return;
+            }
+            openLatestFile();
+            return;
+        }
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(pick, REQUEST_PICK_DIR);
+        } catch (Exception error) {
+            openLatestFile();
+        }
+    }
+
+    private boolean tryOpenDirectory(Uri treeUri) {
+        try {
+            String documentId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(documentUri, "vnd.android.document/directory");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(intent, "选择打开方式"));
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    /** 打开最近收到的文件（系统选择器挑应用）；没有文件时提示。 */
+    private void openLatestFile() {
+        ReceivedFile last = null;
+        synchronized (receivedFiles) {
+            if (!receivedFiles.isEmpty()) {
+                last = receivedFiles.get(receivedFiles.size() - 1);
+            }
+        }
+        if (last == null) {
+            toast("还没有收到的文件");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(Uri.parse(last.path), mimeTypeFor(last.name));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(intent, "选择打开方式"));
+        } catch (Exception error) {
+            toast("无法打开：" + error.getMessage());
         }
     }
 
@@ -1277,16 +1647,41 @@ public class MainActivity extends Activity {
     }
 
     private void pickFile() {
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        // 固定初始位置，避免被「打开接收根目录」的 SAF 授权带到局域网互传目录。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // 常量名用字符串写，兼容编译用的旧 android.jar。
+            intent.putExtra(
+                    "android.intent.extra.INITIAL_URI",
+                    Uri.parse("content://com.android.externalstorage.documents/root/primary"));
+        }
         startActivityForResult(intent, REQUEST_PICK_FILE);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PICK_DIR) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                toast("未授权目录，已改为打开最近文件");
+                openLatestFile();
+                return;
+            }
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(
+                        tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            prefs().edit().putString("tree_uri", tree.toString()).apply();
+            if (!tryOpenDirectory(tree)) {
+                openLatestFile();
+            }
+            return;
+        }
         if (requestCode != REQUEST_PICK_FILE || resultCode != RESULT_OK || data == null) {
             return;
         }
@@ -1326,7 +1721,8 @@ public class MainActivity extends Activity {
         pendingSizes.clear();
         refreshUi();
         final Peer target = peer;
-        new Thread(() -> sendBatchThread(uris, sizes, target), "lwt-lan-send-batch").start();
+        final String targetId = selectedPeerId;
+        new Thread(() -> sendBatchThread(uris, sizes, target, targetId), "lwt-lan-send-batch").start();
     }
 
     private void toggleBind() {
@@ -1346,7 +1742,7 @@ public class MainActivity extends Activity {
         refreshUi();
     }
 
-    private void sendBatchThread(List<Uri> uris, List<Long> sizes, Peer target) {
+    private void sendBatchThread(List<Uri> uris, List<Long> sizes, Peer target, String targetId) {
         Socket socket = null;
         final long startedAt = System.currentTimeMillis();
         long total = 0;
@@ -1376,9 +1772,11 @@ public class MainActivity extends Activity {
             batch.put("fromName", selfName);
             batch.put("size", total);
             batch.put("files", files);
+            String myPin = prefs().getString("pin", "");
+            batch.put("pinRequired", !myPin.isEmpty() && !targetId.equals(boundPeerId));
             writeJsonFrame(out, batch);
 
-            JSONObject ack = readJsonFrame(in);
+            JSONObject ack = awaitAck(in, out, "batch_ack");
             if (!ack.optBoolean("ok")) {
                 throw new IOException(ack.optString("error", "对方拒收"));
             }
@@ -1420,8 +1818,8 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> toast("已发送 " + uris.size() + " 个文件"));
         } catch (Exception error) {
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, false,
-                    error.toString(), startedAt);
-            runOnUiThread(() -> toast("发送文件失败：" + error));
+                    friendlyError(error), startedAt);
+            runOnUiThread(() -> toast("发送文件失败：" + friendlyError(error)));
         } finally {
             if (socket != null) {
                 try {
@@ -1545,6 +1943,7 @@ public class MainActivity extends Activity {
             return;
         }
         final Peer target = peer;
+        final String targetId = selectedPeerId;
         setSending(true);
         new Thread(() -> {
             Socket socket = null;
@@ -1559,11 +1958,13 @@ public class MainActivity extends Activity {
                 json.put("from", selfId);
                 json.put("fromName", selfName);
                 json.put("text", text);
+                String myPin = prefs().getString("pin", "");
+                json.put("pinRequired", !myPin.isEmpty() && !targetId.equals(boundPeerId));
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 writeJsonFrame(out, json);
 
                 DataInputStream in = new DataInputStream(socket.getInputStream());
-                JSONObject ack = readJsonFrame(in);
+                JSONObject ack = awaitAck(in, out, "ack");
                 boolean ok = ack.optBoolean("ok");
                 String error = ack.optString("error");
                 runOnUiThread(() -> {
@@ -1578,7 +1979,7 @@ public class MainActivity extends Activity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     setSending(false);
-                    toast("发送失败：" + error);
+                    toast("发送失败：" + friendlyError(error));
                 });
             } finally {
                 if (socket != null) {
