@@ -44,7 +44,13 @@ public class LanShareService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // 划掉最近任务时不停止服务，保持接收能力。
+        // 划掉最近任务：立即重新拉起服务，尽量保住常驻能力。
+        Intent restart = new Intent(getApplicationContext(), LanShareService.class);
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(restart);
+        } else {
+            startService(restart);
+        }
         super.onTaskRemoved(rootIntent);
     }
 

@@ -109,10 +109,10 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PICK_DIR = 1002;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Map<String, Peer> peers = Collections.synchronizedMap(new LinkedHashMap<>());
-    private final List<TextMessage> inbox = Collections.synchronizedList(new ArrayList<>());
-    private final List<ReceivedFile> receivedFiles = Collections.synchronizedList(new ArrayList<>());
-    private final List<SentFile> sentFiles = Collections.synchronizedList(new ArrayList<>());
+    private static final Map<String, Peer> peers = Collections.synchronizedMap(new LinkedHashMap<>());
+    private static final List<TextMessage> inbox = Collections.synchronizedList(new ArrayList<>());
+    private static final List<ReceivedFile> receivedFiles = Collections.synchronizedList(new ArrayList<>());
+    private static final List<SentFile> sentFiles = Collections.synchronizedList(new ArrayList<>());
 
     private TextView statusView;
     private TextView progressView;
@@ -137,10 +137,11 @@ public class MainActivity extends Activity {
 
     private final List<Uri> pendingUris = new ArrayList<>();
     private final List<Long> pendingSizes = new ArrayList<>();
-    private String boundPeerId;
+    private static String boundPeerId;
 
     private boolean resumed;
     private boolean foreground;
+    private boolean destroyed;
     private ClipboardManager clipboardManager;
     private ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
     private String lastClipboardText = "";
@@ -148,19 +149,19 @@ public class MainActivity extends Activity {
     private String pendingClipboardText;
     private Button cleanTempButton;
 
-    private MulticastSocket socket;
-    private WifiManager.MulticastLock multicastLock;
-    private WifiManager.WifiLock wifiLock;
-    private Thread receiveThread;
-    private ScheduledExecutorService announcer;
-    private ServerSocket serverSocket;
-    private Thread transferThread;
-    private volatile boolean running;
-    private volatile String lastError;
+    private static MulticastSocket socket;
+    private static WifiManager.MulticastLock multicastLock;
+    private static WifiManager.WifiLock wifiLock;
+    private static Thread receiveThread;
+    private static ScheduledExecutorService announcer;
+    private static ServerSocket serverSocket;
+    private static Thread transferThread;
+    private static volatile boolean running;
+    private static volatile String lastError;
 
-    private String selfId;
-    private String selfName;
-    private String selfIp;
+    private static String selfId;
+    private static String selfName;
+    private static String selfIp;
     private String selectedPeerId;
 
     private static final class Peer {
@@ -324,8 +325,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
         stopClipboardSync();
-        stopDiscovery();
+        // 不停止发现与接收：前台服务保活，划掉任务后仍继续接收。
         super.onDestroy();
     }
 
@@ -1100,6 +1102,9 @@ public class MainActivity extends Activity {
     }
 
     private void refreshUi() {
+        if (destroyed) {
+            return;
+        }
         mainHandler.post(this::render);
     }
 
@@ -2041,6 +2046,9 @@ public class MainActivity extends Activity {
     }
 
     private void showProgress(String text) {
+        if (destroyed) {
+            return;
+        }
         runOnUiThread(() -> {
             boolean finished = text.startsWith("已发送") || text.startsWith("已接收")
                     || text.startsWith("传输失败");
@@ -2289,6 +2297,11 @@ public class MainActivity extends Activity {
     private boolean confirmPin(DataInputStream in, DataOutputStream out, JSONObject json,
                                Socket client) throws IOException {
         String deviceName = json.optString("fromName", "未知设备");
+        if (destroyed) {
+            // 界面已销毁（划掉任务）：无法输入 PIN，直接拒绝，避免后台弹窗崩溃。
+            writePinResult(out, false, "对方未确认接收");
+            return false;
+        }
         if (!foreground) {
             // 后台收到 PIN 请求：尝试把界面拉到前台，并弹高优先级通知引导用户。
             bringToFrontForPin(deviceName);
@@ -3164,6 +3177,9 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String message) {
+        if (destroyed) {
+            return;
+        }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
