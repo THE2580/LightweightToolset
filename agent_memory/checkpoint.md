@@ -1,24 +1,26 @@
 # Goal
 
-局域网互传（Windows ↔ 安卓自研 App）持续迭代：电脑端已完成，手机端 UI 进行中。
+局域网互传（Windows ↔ 安卓自研 App）：功能与两端 UI 基本完成，正在补手机端后台传输能力。
 
-# Current Focus（2026-12-02）
+# Current Focus（2026-12-03）
 
-- 电脑端 UI 与交互已完整验收并提交：整页布局 + 右上角历史/设置图标弹窗、设备卡片（hover 备注/绑定、备注小标签、系统图标）、备注弹窗、统一 Toast、底部吸附进度条（结束 8 秒消失）、事件驱动提示（Tauri event）、PIN 20 秒倒计时 + 断开探测、文件传输历史（接收/发送分段、删除/清空、批次展开、图标、打开所在位置）。
-- 下一步：**手机端 UI**，参照电脑端。
+- 电脑端与手机端 UI 已验收（整页布局、设备卡片、发送区、PIN/设置/备注/待发送/历史弹窗、按钮与图标样式）。
+- 已完成：接收完成自动打开最后收到的文件（两端）、接收完成系统通知（点击打开最近）。
+- 当前任务：**手机端后台传输**——自启动开关、前台服务（常驻通知）保持发现/传输、后台 PIN 请求自动跳前台、后台隐藏、清后台不丢。
 
 # Remaining
 
-- 手机端 UI（整页 + 右上角历史/设置弹窗 + 底部操作行）。
-- 手机端 PIN 20 秒超时 + 倒计时同步（`progress.md` 待办）。
-- 传输/PIN 文案打磨（低优先级）；后续功能（加密/通知/右键发送到）；Windows 拖放（暂缓）。
+- 后台传输实现与真机验证。
+- 历史页面改造（方案已定：标题栏、分段控件、类型图标、批次展开、日期时间、选中删除、长按打开）。
+- 发送失败保留待发送列表（两端）。
+- 文案打磨（低优先级）。
 
 # Verification
 
-- `npm run build`、`cargo check`、`cargo test --lib -- --test-threads=1`、两端构建均通过；电脑端功能与 UI 已真机验收。
+- `npm run build`、`cargo check`、`cargo test --lib -- --test-threads=1`、两端构建均通过；真机验证电脑端与手机端 UI 及传输。
 
 # Resume Here
 
 1. 读 `working_state.md` / `progress.md` 恢复现场。
-2. 从手机端 UI 开始（`MainActivity.java` 纯框架控件，无 AndroidX）。
-3. 改完 `cd android && ./gradlew assembleDebug` 或 `assembleRelease`，安装到 `10CEAL024A000JR` 验证。
+2. 实现手机端后台传输：`MainActivity` 改为前台服务（通知常驻）+ `BOOT_COMPLETED` 自启动 + 设置项「开机自启动」+ PIN 请求时 `startActivity` 拉前台。
+3. `cd android && ./gradlew assembleDebug`，安装到 `10CEAL024A000JR` 真机验证（退后台、锁屏、划掉最近任务、重启）。

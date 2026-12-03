@@ -8,6 +8,10 @@
 
 - **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
 
+- **Android AlertDialog 自定义标题不能与其他父容器共用 view（2026-12-03 踩过）**：`setCustomTitle(view)` 的 view 不能已经 addView 到别的容器，否则弹窗显示时抛 "The specified child already has a parent" 崩溃；正确做法是只把列表/输入框作为 `setView`，标题 view 独立创建。
+
+- **待发送列表删除不要用旧下标（2026-12-03 闪退修复）**：列表项回调捕获的 index 在列表变化后会越界（`ArrayList.remove(index)` 抛 IndexOutOfBounds 直接闪退）；改为按 Uri 对象定位索引 + 长度保护，并在列表为空时关闭弹窗。
+
 - **Tauri 弹窗高度：内联 style 会被 CSS `!important` 压过（2026-12-02 踩过）**：给弹窗设置 `style={{ height: N }}` 时，如果 CSS 里存在 `.x-dialog { height: M !important }`，内联值无效、始终是 M；改内联前先 `grep "!important"`。固定高度弹窗（历史/设置/待发送）最终用内联 `height`，不再在 CSS 里写 `!important`。
 
 - **快速传输的提示不要靠 1 秒轮询（2026-12-02 已改）**：小文件可能在两次轮询之间完成，进度条/完成提示/PIN 成功都会漏。已改为后端 `app.emit("lan-share-event", payload)` + 前端 `listen`，轮询只用于列表/进度数值。
