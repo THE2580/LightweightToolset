@@ -495,6 +495,8 @@ public class MainActivity extends Activity {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(40, 8, 40, 24);
+        column.setClipChildren(false);
+        column.setClipToPadding(false);
         scroll.addView(column);
 
         statusView = new TextView(this);
@@ -524,6 +526,8 @@ public class MainActivity extends Activity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setPadding(0, 16, 0, 0);
+        row1.setClipChildren(false);
+        row1.setClipToPadding(false);
         pickButton = actionButton("选择文件…", false);
         pickButton.setOnClickListener(v -> pickFile());
         row1.addView(pickButton);
@@ -535,6 +539,8 @@ public class MainActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, 12, 0, 0);
+        row2.setClipChildren(false);
+        row2.setClipToPadding(false);
         sendButton = actionButton("发送文本", true);
         sendButton.setOnClickListener(v -> sendText());
         row2.addView(sendButton);
