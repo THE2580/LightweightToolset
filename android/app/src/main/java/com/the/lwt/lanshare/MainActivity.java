@@ -149,6 +149,7 @@ public class MainActivity extends Activity {
 
     private MulticastSocket socket;
     private WifiManager.MulticastLock multicastLock;
+    private WifiManager.WifiLock wifiLock;
     private Thread receiveThread;
     private ScheduledExecutorService announcer;
     private ServerSocket serverSocket;
@@ -228,6 +229,7 @@ public class MainActivity extends Activity {
         loadHistory();
         buildUi();
         setupNotifications();
+        startRunningService();
         handleShareIntent(getIntent());
         if (getIntent() != null && getIntent().getBooleanExtra("open_latest", false)) {
             getIntent().removeExtra("open_latest");
@@ -1046,6 +1048,20 @@ public class MainActivity extends Activity {
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(40, 8, 40, 8);
 
+        android.widget.CheckBox autoStart = new android.widget.CheckBox(this);
+        autoStart.setText("开机自启动");
+        autoStart.setTextSize(14);
+        autoStart.setChecked(prefs().getBoolean("auto_start", false));
+        autoStart.setOnCheckedChangeListener((button, checked) ->
+                prefs().edit().putBoolean("auto_start", checked).apply());
+        container.addView(autoStart);
+
+        Button battery = new Button(this);
+        battery.setText("忽略电池优化");
+        battery.setAllCaps(false);
+        battery.setOnClickListener(v -> requestIgnoreBatteryOptimizations());
+        container.addView(battery);
+
         Button pin = new Button(this);
         pin.setText("设置 PIN");
         pin.setAllCaps(false);
@@ -1307,6 +1323,9 @@ public class MainActivity extends Activity {
                 multicastLock = wifi.createMulticastLock("lwt-lan-share");
                 multicastLock.setReferenceCounted(false);
                 multicastLock.acquire();
+                wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lwt-lan-wifi");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
             }
 
             socket = new MulticastSocket(DISCOVERY_PORT);
@@ -1345,6 +1364,9 @@ public class MainActivity extends Activity {
 
     private void stopDiscovery() {
         running = false;
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
+        }
         sendBye();
         if (announcer != null) {
             announcer.shutdownNow();
@@ -1472,6 +1494,7 @@ public class MainActivity extends Activity {
             DatagramPacket packet = new DatagramPacket(payload, payload.length,
                     InetAddress.getByName(GROUP), DISCOVERY_PORT);
             current.send(packet);
+            Log.d(TAG, "announce ok");
             // 热点场景兜底：同时发受限广播，电脑侧绑定 0.0.0.0 的接收 socket 能收到。
             try {
                 DatagramPacket broadcast = new DatagramPacket(payload, payload.length,
@@ -1494,6 +1517,7 @@ public class MainActivity extends Activity {
             }
         } catch (Exception error) {
             lastError = error.toString();
+            Log.e(TAG, "announce failed", error);
         }
     }
 
@@ -1761,6 +1785,18 @@ public class MainActivity extends Activity {
 
     private static final String CHANNEL_ID = "lan_share";
 
+    private void startRunningService() {
+        try {
+            Intent service = new Intent(this, LanShareService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void setupNotifications() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(
@@ -1774,6 +1810,22 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+            if (power != null && power.isIgnoringBatteryOptimizations(getPackageName())) {
+                toast("已在电池优化白名单中");
+                return;
+            }
+            Intent intent = new Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception error) {
+            toast("请到系统设置中关闭本应用的电池优化");
         }
     }
 

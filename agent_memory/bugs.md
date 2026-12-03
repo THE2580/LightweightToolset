@@ -8,6 +8,8 @@
 
 - **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
 
+- **vivo/OriginOS 后台冻结：前台服务也拦不住（2026-12-03 真机验证）**：App 退后台约 3 分钟后心跳线程完全停跑（日志 `announce ok` 断流），切回前台瞬间恢复——系统 freezer 冻结了整个进程，`startForeground` + `WifiLock` + `MulticastLock` 都不够。真机放行只需两步：① App 内「忽略电池优化」允许（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）；② 系统设置 → 电池 → 后台耗电管理 → 本应用「允许后台高耗电」。设备上的「自启动」「i管家后台运行」列表可能没有本应用条目，不影响。放行后后台/锁屏可长时间保持发现与传输。
+
 - **Android AlertDialog 自定义标题不能与其他父容器共用 view（2026-12-03 踩过）**：`setCustomTitle(view)` 的 view 不能已经 addView 到别的容器，否则弹窗显示时抛 "The specified child already has a parent" 崩溃；正确做法是只把列表/输入框作为 `setView`，标题 view 独立创建。
 
 - **待发送列表删除不要用旧下标（2026-12-03 闪退修复）**：列表项回调捕获的 index 在列表变化后会越界（`ArrayList.remove(index)` 抛 IndexOutOfBounds 直接闪退）；改为按 Uri 对象定位索引 + 长度保护，并在列表为空时关闭弹窗。
