@@ -2815,6 +2815,9 @@ public class MainActivity extends Activity {
         }
         List<Uri> uris = new ArrayList<>(pendingUris);
         List<Long> sizes = new ArrayList<>(pendingSizes);
+        if (!prefs().getString("pin", "").isEmpty()) {
+            toast("已向 " + peer.name + " 发起传输，等待对方确认 PIN…");
+        }
         setSending("file");
         final Peer target = peer;
         final String targetId = selectedPeerId;
@@ -3154,6 +3157,9 @@ public class MainActivity extends Activity {
         }
         final Peer target = peer;
         final String targetId = selectedPeerId;
+        if (!prefs().getString("pin", "").isEmpty()) {
+            toast("已向 " + target.name + " 发起传输，等待对方确认 PIN…");
+        }
         setSending("text");
         new Thread(() -> {
             Socket socket = null;

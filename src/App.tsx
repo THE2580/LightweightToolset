@@ -3007,7 +3007,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     setSendingKind("files");
     try {
       await invoke("lan_share_send_files", { deviceId: selected.id, paths: pendingPaths });
-      const needsPin = boundDeviceId !== selected.id && (snapshot?.pin ?? "").trim() !== "";
+      const needsPin = (snapshot?.pin ?? "").trim() !== "";
       if (needsPin) {
         pinSendPendingRef.current = true;
         pinSendConfirmedRef.current = false;
