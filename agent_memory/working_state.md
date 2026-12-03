@@ -1,6 +1,6 @@
 # 当前现场
 
-- 2026-12-03：两端 UI 基本完成并验收；手机端后台保活（前台服务、电池优化、后台高耗电、不出现在最近任务、划掉重启服务）已完成可用版本；**接下来按顺序：将核心迁到前台服务（专项，暂缓）→ 历史页面改造 → 双向绑定免 PIN**。
+- 2026-12-03：两端功能与 UI 基本完成并验收（后台保活、双向绑定、接收通知/自动打开均通过）。**当前任务：发送失败/中断时保留待发送列表（两端）**；之后历史页面改造；核心迁移专项暂缓。
 - 开发版运行中（`%TEMP%\lwt-dev`，端口 1420/53321）；安卓 release 已装 `10CEAL024A000JR`。正式版进程由用户管理，**不要动**。
 - 工作树只剩既有 `window_pinner.rs` 换行差异与 `.codex/`，不处理。
 
@@ -11,7 +11,7 @@
 
 # Git / Working Tree
 
-- 分支 `master`；最新提交 `8497885 feat: notify and open last received file after transfer`；工作树仅剩 `window_pinner.rs` 与 `.codex/`（另 `agent_memory` 本轮刷新待提交）。
+- 分支 `master`；最新提交 `b791589 feat: require mutual binding to skip PIN and recover discovery after rebuild`；工作树仅剩 `window_pinner.rs` 与 `.codex/`。
 
 # Active Files
 
