@@ -1669,7 +1669,12 @@ public class MainActivity extends Activity {
                         inbox.remove(0);
                     }
                 }
+                // 文本历史已废弃：收到的文本直接写入剪贴板，方便立即粘贴。
+                if (!applyClipboardText(text)) {
+                    pendingClipboardText = text;
+                }
                 writeAck(out, true, "");
+                runOnUiThread(() -> toast("收到 " + fromName + " 发送的文本，已复制到剪贴板"));
                 refreshUi();
                 return;
             }

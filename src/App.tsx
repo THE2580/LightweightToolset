@@ -2522,6 +2522,7 @@ type LanShareSnapshot = {
 
 type LanShareEvent = {
   kind: string;
+  fromName?: string;
   active?: boolean;
   direction?: string;
   fileName?: string;
@@ -2885,6 +2886,10 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listen<LanShareEvent>("lan-share-event", ({ payload }) => {
+      if (payload.kind === "text") {
+        pushAppToast(`收到 ${payload.fromName ?? "对方"} 发送的文本，已复制到剪贴板`);
+        return;
+      }
       if (payload.kind === "pin") {
         if (payload.result === "ok") {
           pushAppToast("PIN 校验成功，开始接收");

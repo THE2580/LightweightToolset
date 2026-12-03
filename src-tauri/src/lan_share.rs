@@ -1187,12 +1187,13 @@ fn receive_text(
         return Ok(());
     }
 
+    let from_name_for_event = frame.from_name.clone();
     {
         let mut list = inbox.lock().map_err(|_| "收件箱不可用".to_owned())?;
         list.push(LanTextMessage {
             from_id: frame.from,
             from_name: frame.from_name,
-            text,
+            text: text.clone(),
             received_at_ms: now_ms(),
         });
         if list.len() > INBOX_LIMIT {
@@ -1201,6 +1202,12 @@ fn receive_text(
         }
     }
     persist_history();
+    // 文本历史已废弃：收到的文本直接写入剪贴板，方便立即粘贴。
+    write_clipboard_text(&text);
+    emit_event(serde_json::json!({
+        "kind": "text",
+        "fromName": from_name_for_event,
+    }));
 
     let ack = ack_frame(true, "");
     let bytes = serde_json::to_vec(&ack).map_err(|error| error.to_string())?;
