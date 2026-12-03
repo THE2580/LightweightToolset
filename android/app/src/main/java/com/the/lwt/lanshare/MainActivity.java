@@ -192,6 +192,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final class HistoryEntry {
+        final String name;
+        final long size;
+        final boolean isDir;
+        final boolean top;
+
+        HistoryEntry(String name, long size, boolean isDir, boolean top) {
+            this.name = name;
+            this.size = size;
+            this.isDir = isDir;
+            this.top = top;
+        }
+    }
+
     private static final class SentFile {
         final String name;
         final long size;
@@ -199,14 +213,21 @@ public class MainActivity extends Activity {
         final long sentAt;
         final boolean ok;
         final String error;
+        final List<HistoryEntry> entries;
 
         SentFile(String name, long size, String targetName, long sentAt, boolean ok, String error) {
+            this(name, size, targetName, sentAt, ok, error, java.util.Collections.emptyList());
+        }
+
+        SentFile(String name, long size, String targetName, long sentAt, boolean ok, String error,
+                 List<HistoryEntry> entries) {
             this.name = name;
             this.size = size;
             this.targetName = targetName;
             this.sentAt = sentAt;
             this.ok = ok;
             this.error = error;
+            this.entries = entries;
         }
     }
 
@@ -216,13 +237,20 @@ public class MainActivity extends Activity {
         final long size;
         final String fromName;
         final long receivedAt;
+        final List<HistoryEntry> entries;
 
         ReceivedFile(String name, String path, long size, String fromName, long receivedAt) {
+            this(name, path, size, fromName, receivedAt, java.util.Collections.emptyList());
+        }
+
+        ReceivedFile(String name, String path, long size, String fromName, long receivedAt,
+                     List<HistoryEntry> entries) {
             this.name = name;
             this.path = path;
             this.size = size;
             this.fromName = fromName;
             this.receivedAt = receivedAt;
+            this.entries = entries;
         }
     }
 
@@ -923,55 +951,146 @@ public class MainActivity extends Activity {
     }
 
     private void showHistoryDialog() {
+        final boolean[] showReceived = {true};
+        final java.util.Set<String> selected = new java.util.HashSet<>();
+        final java.util.Set<String> expanded = new java.util.HashSet<>();
+
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(24), dp(20), dp(24), dp(4));
+
+        LinearLayout iconCard = new LinearLayout(this);
+        iconCard.setOrientation(LinearLayout.VERTICAL);
+        iconCard.setGravity(Gravity.CENTER);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0xFFEDF3FF);
+        iconBg.setCornerRadius(dp(12));
+        iconCard.setBackground(iconBg);
+        TextView iconText = new TextView(this);
+        iconText.setText("🗂");
+        iconText.setTextSize(17);
+        iconText.setIncludeFontPadding(false);
+        iconText.setGravity(Gravity.CENTER);
+        iconCard.addView(iconText);
+        titleRow.addView(iconCard, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout textColumn = new LinearLayout(this);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView titleText = new TextView(this);
+        titleText.setText("文件传输历史");
+        titleText.setTextSize(17);
+        titleText.setTextColor(0xFF202020);
+        textColumn.addView(titleText);
+        TextView subText = new TextView(this);
+        subText.setText("接收与发送的文件");
+        subText.setTextSize(13);
+        subText.setTextColor(0xFF77808F);
+        textColumn.addView(subText);
+        LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        columnParams.leftMargin = dp(16);
+        titleRow.addView(textColumn, columnParams);
+
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setPadding(32, 8, 32, 8);
-        Button receivedTab = new Button(this);
-        receivedTab.setText("接收");
-        receivedTab.setAllCaps(false);
-        Button sentTab = new Button(this);
-        sentTab.setText("发送");
-        sentTab.setAllCaps(false);
-        tabs.addView(receivedTab, weighted());
-        tabs.addView(sentTab, weighted());
-        container.addView(tabs);
+        tabs.setPadding(dp(24), dp(8), dp(24), dp(4));
+        TextView receivedTab = segmentButton("接收");
+        TextView sentTab = segmentButton("发送");
+        tabs.addView(receivedTab, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        LinearLayout.LayoutParams sentParams = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        sentParams.leftMargin = dp(8);
+        tabs.addView(sentTab, sentParams);
 
-        LinearLayout listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(24), dp(4), dp(24), dp(4));
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(listContainer);
-        container.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        scroll.addView(list);
 
-        final boolean[] showReceived = {true};
         final Runnable[] rebuildRef = new Runnable[1];
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
+        final Runnable[] updateButtons = new Runnable[1];
+        updateButtons[0] = () -> {
+            if (dialogRef[0] == null) {
+                return;
+            }
+            android.widget.Button remove =
+                    dialogRef[0].getButton(AlertDialog.BUTTON_POSITIVE);
+            if (remove != null) {
+                remove.setEnabled(!selected.isEmpty());
+                remove.setText("删除选中");
+            }
+        };
+
         rebuildRef[0] = () -> {
-            listContainer.removeAllViews();
+            list.removeAllViews();
+            if (showReceived[0]) {
+                receivedTab.setBackground(segmentBackground(true));
+                receivedTab.setTextColor(0xFF2B63E8);
+                sentTab.setBackground(segmentBackground(false));
+                sentTab.setTextColor(0xFF77808F);
+            } else {
+                receivedTab.setBackground(segmentBackground(false));
+                receivedTab.setTextColor(0xFF77808F);
+                sentTab.setBackground(segmentBackground(true));
+                sentTab.setTextColor(0xFF2B63E8);
+            }
             if (showReceived[0]) {
                 List<ReceivedFile> snapshot;
                 synchronized (receivedFiles) {
                     snapshot = new ArrayList<>(receivedFiles);
                 }
                 if (snapshot.isEmpty()) {
-                    listContainer.addView(historyEmpty("暂无。手机端收到的文件会出现在这里。"));
+                    list.addView(historyEmpty("暂无。手机端收到的文件会出现在这里。"));
                 } else {
                     for (int i = snapshot.size() - 1; i >= 0; i--) {
                         ReceivedFile file = snapshot.get(i);
-                        TextView row = historyRow(file.name + "\n" + formatSize(file.size)
-                                + " · 来自 " + file.fromName);
-                        row.setOnLongClickListener(v -> {
-                            synchronized (receivedFiles) {
-                                receivedFiles.remove(file);
+                        String key = "r:" + file.path;
+                        boolean isSelected = selected.contains(key);
+                        LinearLayout row = historyItem(fileEmoji(file.name), file.name,
+                                formatSize(file.size) + " · 来自 " + file.fromName
+                                        + " · " + formatDateTime(file.receivedAt),
+                                isSelected);
+                        if (file.entries.size() > 1) {
+                            TextView arrow = new TextView(this);
+                            arrow.setText(expanded.contains(key) ? "▾" : "▸");
+                            arrow.setTextSize(14);
+                            arrow.setTextColor(0xFF77808F);
+                            arrow.setPadding(dp(8), 0, 0, 0);
+                            arrow.setOnClickListener(v -> {
+                                if (!expanded.add(key)) {
+                                    expanded.remove(key);
+                                }
+                                rebuildRef[0].run();
+                            });
+                            row.addView(arrow);
+                        }
+                        row.setOnClickListener(v -> {
+                            if (selected.contains(key)) {
+                                selected.remove(key);
+                            } else {
+                                selected.add(key);
                             }
-                            persistHistory();
                             rebuildRef[0].run();
-                            toast("已删除");
+                        });
+                        row.setOnLongClickListener(v -> {
+                            try {
+                                openWithChooser(Uri.parse(file.path), file.name);
+                            } catch (Exception ignored) {
+                            }
                             return true;
                         });
-                        listContainer.addView(row);
+                        list.addView(row);
+                        if (expanded.contains(key)) {
+                            for (HistoryEntry entry : file.entries) {
+                                list.addView(historySubItem(entry));
+                            }
+                        }
                     }
                 }
             } else {
@@ -980,26 +1099,50 @@ public class MainActivity extends Activity {
                     snapshot = new ArrayList<>(sentFiles);
                 }
                 if (snapshot.isEmpty()) {
-                    listContainer.addView(historyEmpty("暂无。你发送的文件会出现在这里。"));
+                    list.addView(historyEmpty("暂无。你发送的文件会出现在这里。"));
                 } else {
                     for (int i = snapshot.size() - 1; i >= 0; i--) {
                         SentFile file = snapshot.get(i);
-                        TextView row = historyRow(file.name + "\n" + formatSize(file.size)
-                                + " · 发给 " + file.targetName + (file.ok ? "" : " · 失败：" + file.error));
-                        row.setOnLongClickListener(v -> {
-                            synchronized (sentFiles) {
-                                sentFiles.remove(file);
+                        String key = "s:" + file.sentAt + ":" + file.name;
+                        boolean isSelected = selected.contains(key);
+                        String subtitle = formatSize(file.size) + " · 发给 " + file.targetName
+                                + " · " + formatDateTime(file.sentAt)
+                                + (file.ok ? "" : " · 失败");
+                        LinearLayout row = historyItem(fileEmoji(file.name), file.name, subtitle, isSelected);
+                        if (file.entries.size() > 1) {
+                            TextView arrow = new TextView(this);
+                            arrow.setText(expanded.contains(key) ? "▾" : "▸");
+                            arrow.setTextSize(14);
+                            arrow.setTextColor(0xFF77808F);
+                            arrow.setPadding(dp(8), 0, 0, 0);
+                            arrow.setOnClickListener(v -> {
+                                if (!expanded.add(key)) {
+                                    expanded.remove(key);
+                                }
+                                rebuildRef[0].run();
+                            });
+                            row.addView(arrow);
+                        }
+                        row.setOnClickListener(v -> {
+                            if (selected.contains(key)) {
+                                selected.remove(key);
+                            } else {
+                                selected.add(key);
                             }
-                            persistHistory();
                             rebuildRef[0].run();
-                            toast("已删除");
-                            return true;
                         });
-                        listContainer.addView(row);
+                        list.addView(row);
+                        if (expanded.contains(key)) {
+                            for (HistoryEntry entry : file.entries) {
+                                list.addView(historySubItem(entry));
+                            }
+                        }
                     }
                 }
             }
+            updateButtons[0].run();
         };
+
         receivedTab.setOnClickListener(v -> {
             showReceived[0] = true;
             rebuildRef[0].run();
@@ -1008,16 +1151,37 @@ public class MainActivity extends Activity {
             showReceived[0] = false;
             rebuildRef[0].run();
         });
-        rebuildRef[0].run();
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("文件传输历史")
+                .setCustomTitle(titleRow)
                 .setView(container)
-                .setPositiveButton("清空", null)
-                .setNegativeButton("关闭", null)
+                .setPositiveButton("删除选中", null)
+                .setNegativeButton("清空", null)
                 .create();
+        dialogRef[0] = dialog;
+        container.addView(tabs);
+        container.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(360)));
         dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            android.widget.Button remove = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            remove.setOnClickListener(v -> {
+                if (showReceived[0]) {
+                    synchronized (receivedFiles) {
+                        receivedFiles.removeIf(file -> selected.contains("r:" + file.path));
+                    }
+                } else {
+                    synchronized (sentFiles) {
+                        sentFiles.removeIf(file ->
+                                selected.contains("s:" + file.sentAt + ":" + file.name));
+                    }
+                }
+                selected.clear();
+                persistHistory();
+                rebuildRef[0].run();
+                refreshUi();
+            });
+            android.widget.Button clear = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            clear.setOnClickListener(v -> {
                 if (showReceived[0]) {
                     synchronized (receivedFiles) {
                         receivedFiles.clear();
@@ -1027,12 +1191,132 @@ public class MainActivity extends Activity {
                         sentFiles.clear();
                     }
                 }
+                selected.clear();
                 persistHistory();
                 rebuildRef[0].run();
-                toast("已清空");
+                refreshUi();
             });
+            rebuildRef[0].run();
         });
         dialog.show();
+    }
+
+    private TextView segmentButton(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(13);
+        view.setGravity(Gravity.CENTER);
+        view.setBackground(segmentBackground(false));
+        view.setTextColor(0xFF77808F);
+        return view;
+    }
+
+    private GradientDrawable segmentBackground(boolean active) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? 0xFFEDF3FF : 0xFFF2F4F7);
+        bg.setCornerRadius(dp(8));
+        return bg;
+    }
+
+    private LinearLayout historyItem(String emoji, String name, String subtitle, boolean selected) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(8), dp(8), dp(8));
+        if (selected) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xFFEDF3FF);
+            bg.setCornerRadius(dp(8));
+            row.setBackground(bg);
+        }
+        TextView icon = new TextView(this);
+        icon.setText(emoji);
+        icon.setTextSize(16);
+        row.addView(icon);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView nameView = new TextView(this);
+        nameView.setText(name);
+        nameView.setTextSize(13);
+        nameView.setTextColor(0xFF202020);
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        texts.addView(nameView);
+        TextView subView = new TextView(this);
+        subView.setText(subtitle);
+        subView.setTextSize(12);
+        subView.setTextColor(0xFF77808F);
+        texts.addView(subView);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.leftMargin = dp(10);
+        row.addView(texts, textParams);
+        return row;
+    }
+
+    private String batchTitle(List<HistoryEntry> entries) {
+        int topFiles = 0;
+        java.util.Set<String> dirs = new java.util.HashSet<>();
+        for (HistoryEntry entry : entries) {
+            if (entry.isDir) {
+                String first = entry.name.contains("/")
+                        ? entry.name.substring(0, entry.name.indexOf('/'))
+                        : entry.name;
+                dirs.add(first);
+            } else if (entry.top) {
+                topFiles += 1;
+            }
+        }
+        String text = topFiles + " 个文件";
+        if (!dirs.isEmpty()) {
+            text += " " + dirs.size() + " 个文件夹";
+        }
+        return text;
+    }
+
+    private LinearLayout historySubItem(HistoryEntry entry) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(34), dp(6), dp(8), dp(6));
+
+        String baseName = entry.name;
+        int slash = Math.max(baseName.lastIndexOf('/'), baseName.lastIndexOf('\\'));
+        if (slash >= 0) {
+            baseName = baseName.substring(slash + 1);
+        }
+        TextView icon = new TextView(this);
+        icon.setText(entry.isDir ? "📁" : fileEmoji(baseName));
+        icon.setTextSize(14);
+        row.addView(icon);
+
+        TextView name = new TextView(this);
+        name.setText(baseName);
+        name.setTextSize(12);
+        name.setTextColor(0xFF202020);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        nameParams.leftMargin = dp(8);
+        row.addView(name, nameParams);
+
+        TextView size = new TextView(this);
+        size.setText(formatSize(entry.size));
+        size.setTextSize(12);
+        size.setTextColor(0xFF77808F);
+        row.addView(size);
+        return row;
+    }
+
+    private static String formatDateTime(long millis) {
+        if (millis <= 0) {
+            return "";
+        }
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat(
+                "yyyy/MM/dd HH:mm:ss", java.util.Locale.getDefault());
+        return format.format(new java.util.Date(millis));
     }
 
     private TextView historyRow(String text) {
@@ -1767,6 +2051,7 @@ public class MainActivity extends Activity {
         long doneTotal = 0;
         Uri lastPublished = null;
         String lastName = null;
+        List<HistoryEntry> entries = new ArrayList<>();
         try {
             for (int index = 0; index < files.length(); index++) {
                 JSONObject expected = files.getJSONObject(index);
@@ -1794,18 +2079,28 @@ public class MainActivity extends Activity {
                 writeJsonFrame(out, fileAckJson("file_done", displayName, size, true, ""));
                 lastPublished = published;
                 lastName = displayName;
-                synchronized (receivedFiles) {
-                    receivedFiles.add(new ReceivedFile(displayName, published.toString(), size,
-                            fromName, System.currentTimeMillis()));
-                    while (receivedFiles.size() > RECEIVED_LIMIT) {
-                        receivedFiles.remove(0);
-                    }
-                }
+                entries.add(new HistoryEntry(displayName, size, false, true));
             }
         } catch (Exception error) {
             finishProgress("recv", files.length() + " 个文件", total, doneTotal, false,
                     error.toString(), startedAt);
             throw error;
+        }
+        if (lastPublished != null) {
+            synchronized (receivedFiles) {
+                if (files.length() == 1) {
+                    receivedFiles.add(new ReceivedFile(lastName, lastPublished.toString(), total,
+                            fromName, System.currentTimeMillis()));
+                } else {
+                    receivedFiles.add(new ReceivedFile(batchTitle(entries),
+                            lastPublished.toString(), total, fromName,
+                            System.currentTimeMillis(), entries));
+                }
+                while (receivedFiles.size() > RECEIVED_LIMIT) {
+                    receivedFiles.remove(0);
+                }
+            }
+            persistHistory();
         }
         finishProgress("recv", files.length() + " 个文件", total, doneTotal, true, null, startedAt);
         refreshUi();
@@ -2608,8 +2903,7 @@ public class MainActivity extends Activity {
         if (fileName.isEmpty()) {
             fileName = "received_file";
         }
-        String relative = "Download/局域网互传/"
-                + (folderTransfer ? "文件夹" : categoryDir(relPath));
+        String relative = "Download/局域网互传/" + categoryDir(sanitizeFileName(relPath));
         if (!dirPart.isEmpty()) {
             relative += "/" + dirPart;
         }
@@ -2930,9 +3224,17 @@ public class MainActivity extends Activity {
             }
 
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, true, null, startedAt);
+            List<HistoryEntry> sentEntries = new ArrayList<>();
+            for (int index = 0; index < uris.size(); index++) {
+                sentEntries.add(new HistoryEntry(queryDisplayName(uris.get(index)),
+                        index < sizes.size() ? sizes.get(index) : 0, false, true));
+            }
+            String sentTitle = uris.size() == 1 && !sentEntries.isEmpty()
+                    ? sentEntries.get(0).name
+                    : uris.size() + " 个文件";
             synchronized (sentFiles) {
-                sentFiles.add(new SentFile(uris.size() + " 个文件", total, target.name,
-                        System.currentTimeMillis(), true, ""));
+                sentFiles.add(new SentFile(sentTitle, total, target.name,
+                        System.currentTimeMillis(), true, "", sentEntries));
                 while (sentFiles.size() > RECEIVED_LIMIT) {
                     sentFiles.remove(0);
                 }
@@ -2946,9 +3248,17 @@ public class MainActivity extends Activity {
         } catch (Exception error) {
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, false,
                     friendlyError(error), startedAt);
+            List<HistoryEntry> failedEntries = new ArrayList<>();
+            for (int index = 0; index < uris.size(); index++) {
+                failedEntries.add(new HistoryEntry(queryDisplayName(uris.get(index)),
+                        index < sizes.size() ? sizes.get(index) : 0, false, true));
+            }
+            String failedTitle = uris.size() == 1 && !failedEntries.isEmpty()
+                    ? failedEntries.get(0).name
+                    : uris.size() + " 个文件";
             synchronized (sentFiles) {
-                sentFiles.add(new SentFile(uris.size() + " 个文件", total, target.name,
-                        System.currentTimeMillis(), false, friendlyError(error)));
+                sentFiles.add(new SentFile(failedTitle, total, target.name,
+                        System.currentTimeMillis(), false, friendlyError(error), failedEntries));
                 while (sentFiles.size() > RECEIVED_LIMIT) {
                     sentFiles.remove(0);
                 }
@@ -3045,6 +3355,7 @@ public class MainActivity extends Activity {
                     item.put("size", file.size);
                     item.put("fromName", file.fromName);
                     item.put("receivedAt", file.receivedAt);
+                    item.put("entries", entriesToJson(file.entries));
                     receivedArray.put(item);
                 }
             }
@@ -3058,6 +3369,7 @@ public class MainActivity extends Activity {
                     item.put("sentAt", file.sentAt);
                     item.put("ok", file.ok);
                     item.put("error", file.error);
+                    item.put("entries", entriesToJson(file.entries));
                     sentArray.put(item);
                 }
             }
@@ -3077,7 +3389,8 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < receivedArray.length(); i++) {
                     JSONObject item = receivedArray.getJSONObject(i);
                     receivedFiles.add(new ReceivedFile(item.optString("name"), item.optString("path"),
-                            item.optLong("size"), item.optString("fromName"), item.optLong("receivedAt")));
+                            item.optLong("size"), item.optString("fromName"), item.optLong("receivedAt"),
+                            entriesFromJson(item.optJSONArray("entries"))));
                 }
             }
             JSONArray sentArray = new JSONArray(prefs().getString("history_sent", "[]"));
@@ -3087,11 +3400,44 @@ public class MainActivity extends Activity {
                     JSONObject item = sentArray.getJSONObject(i);
                     sentFiles.add(new SentFile(item.optString("name"), item.optLong("size"),
                             item.optString("targetName"), item.optLong("sentAt"),
-                            item.optBoolean("ok", true), item.optString("error")));
+                            item.optBoolean("ok", true), item.optString("error"),
+                            entriesFromJson(item.optJSONArray("entries"))));
                 }
             }
         } catch (JSONException ignored) {
         }
+    }
+
+    private JSONArray entriesToJson(List<HistoryEntry> entries) {
+        JSONArray array = new JSONArray();
+        for (HistoryEntry entry : entries) {
+            try {
+                JSONObject item = new JSONObject();
+                item.put("name", entry.name);
+                item.put("size", entry.size);
+                item.put("isDir", entry.isDir);
+                item.put("top", entry.top);
+                array.put(item);
+            } catch (JSONException ignored) {
+            }
+        }
+        return array;
+    }
+
+    private List<HistoryEntry> entriesFromJson(JSONArray array) {
+        List<HistoryEntry> entries = new ArrayList<>();
+        if (array == null) {
+            return entries;
+        }
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject item = array.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            entries.add(new HistoryEntry(item.optString("name"), item.optLong("size"),
+                    item.optBoolean("isDir"), item.optBoolean("top", true)));
+        }
+        return entries;
     }
 
     private String queryDisplayName(Uri uri) {
