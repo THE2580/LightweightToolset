@@ -1784,6 +1784,7 @@ public class MainActivity extends Activity {
     }
 
     private static final String CHANNEL_ID = "lan_share";
+    private static final String CHANNEL_ID_HIGH = "lan_share_high";
 
     private void startRunningService() {
         try {
@@ -1801,9 +1802,13 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID, "局域网互传", NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationChannel high = new NotificationChannel(
+                    CHANNEL_ID_HIGH, "局域网互传（接收提醒）", NotificationManager.IMPORTANCE_HIGH);
+            high.setDescription("接收文件完成时弹横幅提醒");
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
+                manager.createNotificationChannel(high);
             }
         }
         if (Build.VERSION.SDK_INT >= 33
@@ -1836,11 +1841,13 @@ public class MainActivity extends Activity {
             intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification notification = new Notification.Builder(this, CHANNEL_ID)
+            Notification notification = new Notification.Builder(this, CHANNEL_ID_HIGH)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("局域网互传")
                     .setContentText(summary)
                     .setContentIntent(pending)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setDefaults(Notification.DEFAULT_ALL)
                     .setAutoCancel(true)
                     .build();
             NotificationManager manager = getSystemService(NotificationManager.class);
