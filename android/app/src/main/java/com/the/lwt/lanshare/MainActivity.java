@@ -141,6 +141,8 @@ public class MainActivity extends Activity {
 
     private boolean resumed;
     private boolean foreground;
+    private boolean sending;
+    private String sendingKind;
     private boolean destroyed;
     private ClipboardManager clipboardManager;
     private ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
@@ -327,7 +329,9 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         stopClipboardSync();
-        // 不停止发现与接收：前台服务保活，划掉任务后仍继续接收。
+        // 界面销毁即停止网络：避免旧线程绑定已销毁的界面导致新界面读不到设备。
+        // 前台服务与通知仍保留；重新打开 App 时重新开始发现。
+        stopDiscovery();
         super.onDestroy();
     }
 
@@ -1158,10 +1162,16 @@ public class MainActivity extends Activity {
             }
         }
 
-        sendButton.setEnabled(running && selectedPeerId != null
+        sendButton.setEnabled(!sending && running && selectedPeerId != null
                 && !input.getText().toString().trim().isEmpty());
-        sendFileButton.setEnabled(running && selectedPeerId != null && !pendingUris.isEmpty());
-        sendFileButton.setText(pendingUris.isEmpty() ? "发送文件" : "发送文件（" + pendingUris.size() + "）");
+        sendFileButton.setEnabled(!sending && running && selectedPeerId != null
+                && !pendingUris.isEmpty());
+        if ("file".equals(sendingKind)) {
+            sendFileButton.setText("发送中…");
+        } else {
+            sendFileButton.setText(pendingUris.isEmpty() ? "发送文件"
+                    : "发送文件（" + pendingUris.size() + "）");
+        }
         if (pendingButton != null) {
             pendingButton.setText("待发送列表（" + pendingUris.size() + "）");
             pendingButton.setEnabled(running);
@@ -1317,7 +1327,8 @@ public class MainActivity extends Activity {
     // ---- 发现 ----
 
     private void startDiscovery() {
-        if (running && socket != null && !socket.isClosed()) {
+        if (running && socket != null && !socket.isClosed()
+                && receiveThread != null && receiveThread.isAlive()) {
             return;
         }
         if (running) {
@@ -1420,6 +1431,7 @@ public class MainActivity extends Activity {
                 if (running) {
                     lastError = error.toString();
                 }
+                Log.e(TAG, "receive loop stopped", error);
                 break;
             }
             handleDatagram(packet);
@@ -1429,6 +1441,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleDatagram(DatagramPacket packet) {
+        Log.d(TAG, "datagram from " + packet.getAddress());
         String text = new String(packet.getData(), packet.getOffset(), packet.getLength(),
                 StandardCharsets.UTF_8);
         try {
@@ -2797,9 +2810,7 @@ public class MainActivity extends Activity {
         }
         List<Uri> uris = new ArrayList<>(pendingUris);
         List<Long> sizes = new ArrayList<>(pendingSizes);
-        pendingUris.clear();
-        pendingSizes.clear();
-        refreshUi();
+        setSending("file");
         final Peer target = peer;
         final String targetId = selectedPeerId;
         new Thread(() -> sendBatchThread(uris, sizes, target, targetId), "lwt-lan-send-batch").start();
@@ -2818,6 +2829,21 @@ public class MainActivity extends Activity {
             boundPeerId = selectedPeerId;
             prefs().edit().putString("bound_peer", boundPeerId).apply();
             toast("已绑定该设备，之后会自动预选");
+        }
+        refreshUi();
+    }
+
+    private void removePending(List<Uri> uris, List<Long> sizes) {
+        synchronized (pendingUris) {
+            for (Uri uri : uris) {
+                int index = pendingUris.indexOf(uri);
+                if (index >= 0) {
+                    pendingUris.remove(index);
+                    if (index < pendingSizes.size()) {
+                        pendingSizes.remove(index);
+                    }
+                }
+            }
         }
         refreshUi();
     }
@@ -2904,7 +2930,11 @@ public class MainActivity extends Activity {
                 }
             }
             persistHistory();
-            runOnUiThread(() -> toast("已发送 " + uris.size() + " 个文件"));
+            runOnUiThread(() -> {
+                setSending(null);
+                toast("已发送 " + uris.size() + " 个文件");
+                removePending(uris, sizes);
+            });
         } catch (Exception error) {
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, false,
                     friendlyError(error), startedAt);
@@ -2916,7 +2946,10 @@ public class MainActivity extends Activity {
                 }
             }
             persistHistory();
-            runOnUiThread(() -> toast("发送文件失败：" + friendlyError(error)));
+            runOnUiThread(() -> {
+                setSending(null);
+                toast("发送文件失败：" + friendlyError(error));
+            });
         } finally {
             if (socket != null) {
                 try {
@@ -3116,7 +3149,7 @@ public class MainActivity extends Activity {
         }
         final Peer target = peer;
         final String targetId = selectedPeerId;
-        setSending(true);
+        setSending("text");
         new Thread(() -> {
             Socket socket = null;
             try {
@@ -3141,7 +3174,7 @@ public class MainActivity extends Activity {
                 boolean ok = ack.optBoolean("ok");
                 String error = ack.optString("error");
                 runOnUiThread(() -> {
-                    setSending(false);
+                    setSending(null);
                     if (ok) {
                         input.setText("");
                         toast("已发送给 " + target.name);
@@ -3151,7 +3184,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
-                    setSending(false);
+                    setSending(null);
                     toast("发送失败：" + friendlyError(error));
                 });
             } finally {
@@ -3165,9 +3198,14 @@ public class MainActivity extends Activity {
         }, "lwt-lan-send").start();
     }
 
-    private void setSending(boolean sending) {
-        sendButton.setEnabled(!sending && running && selectedPeerId != null);
-        sendButton.setText(sending ? "发送中…" : "发送");
+    private void setSending(String kind) {
+        sendingKind = kind;
+        sending = kind != null;
+        sendButton.setText("text".equals(kind) ? "发送中…" : "发送文本");
+        sendFileButton.setText("file".equals(kind)
+                ? "发送中…"
+                : (pendingUris.isEmpty() ? "发送文件" : "发送文件（" + pendingUris.size() + "）"));
+        refreshUi();
     }
 
     private void copyLatest() {

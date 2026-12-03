@@ -2632,13 +2632,14 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [noteClosing, setNoteClosing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
+  const [sendingKind, setSendingKind] = useState<"text" | "files" | null>(null);
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
   const [boundDeviceId, setBoundDeviceId] = useState<string>("");
   const [pinDraft, setPinDraft] = useState<string>("");
   const [pinInput, setPinInput] = useState<string>("");
   const [pinEmptyCount, setPinEmptyCount] = useState(0);
   const pinSendPendingRef = useRef(false);
+  const pendingRestoreRef = useRef<string[] | null>(null);
   const pinSendConfirmedRef = useRef(false);
 
   useEffect(() => {
@@ -2898,9 +2899,21 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         return;
       }
       setShowTransferBar(true);
+      if (payload.direction === "send") {
+        setSendingKind(null);
+      }
       if (payload.error) {
         pushAppToast(`传输失败：${payload.error}`);
+        if (payload.direction === "send" && pendingRestoreRef.current) {
+          const restore = pendingRestoreRef.current;
+          pendingRestoreRef.current = null;
+          setPendingPaths((current) => Array.from(new Set([...current, ...restore])));
+          pushAppToast("发送失败，已保留待发送列表");
+        }
       } else if ((payload.totalBytes ?? 0) > 0) {
+        if (payload.direction === "send") {
+          pendingRestoreRef.current = null;
+        }
         pushAppToast(
           `已${payload.direction === "send" ? "发送" : "接收"} ${payload.fileName}（用时 ${formatDuration(payload.elapsedMs ?? 0)} · 平均 ${formatSpeed(payload.speedBps ?? 0)}）`,
         );
@@ -2933,7 +2946,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       pushAppToast("文本为空");
       return;
     }
-    setSending(true);
+    setSendingKind("text");
     try {
       await invoke("lan_share_send_text", { deviceId: selected.id, text: draft });
       setDraft("");
@@ -2941,7 +2954,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
     } catch (error) {
       pushAppToast(`发送失败：${String(error)}`);
     } finally {
-      setSending(false);
+      setSendingKind(null);
     }
   };
 
@@ -2986,6 +2999,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       pushAppToast("请先选择要发送的文件或文件夹");
       return;
     }
+    setSendingKind("files");
     try {
       await invoke("lan_share_send_files", { deviceId: selected.id, paths: pendingPaths });
       const needsPin = boundDeviceId !== selected.id && (snapshot?.pin ?? "").trim() !== "";
@@ -2996,8 +3010,10 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       } else {
         pushAppToast(`开始发送 ${pendingPaths.length} 项给 ${selected.name}`);
       }
+      pendingRestoreRef.current = [...pendingPaths];
       setPendingPaths([]);
     } catch (error) {
+      setSendingKind(null);
       pushAppToast(`发送文件失败：${String(error)}`);
     }
   };
@@ -3262,19 +3278,19 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12 }}>
               <button
                 className="lan-share-primary"
-                disabled={sending || !selected || !draft.trim()}
+                disabled={sendingKind !== null || !selected || !draft.trim()}
                 onClick={() => void send()}
                 type="button"
               >
-                {sending ? "发送中…" : "发送文本"}
+                {sendingKind === "text" ? "发送中…" : "发送文本"}
               </button>
               <button
                 className="lan-share-primary"
-                disabled={!selected || pendingPaths.length === 0}
+                disabled={sendingKind !== null || !selected || pendingPaths.length === 0}
                 onClick={() => void sendPendingFiles()}
                 type="button"
               >
-                发送文件（{pendingPaths.length}）
+                {sendingKind === "files" ? "发送中…" : `发送文件（${pendingPaths.length}）`}
               </button>
               <button onClick={() => void openLatestReceived()} type="button">
                 打开最近收到的文件

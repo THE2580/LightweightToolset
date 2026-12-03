@@ -196,6 +196,7 @@ fn transfer_event(state: &TransferState) -> serde_json::Value {
         "doneBytes": state.done_bytes,
         "totalBytes": state.total_bytes,
         "elapsedMs": state.elapsed_ms,
+        "speedBps": state.speed_bps,
         "error": state.error.clone().unwrap_or_default(),
     })
 }
@@ -3067,19 +3068,23 @@ pub fn stop() {
         return;
     };
     current.stop.store(true, Ordering::Release);
-    if let Some(handle) = current.thread.take() {
-        let _ = handle.join();
-    }
-    if let Some(handle) = current.transfer_thread.take() {
-        let _ = handle.join();
-    }
-    if let Some(handle) = current.clipboard_thread.take() {
-        let _ = handle.join();
-    }
+    // 立即释放会话锁并异步回收线程：接收中的线程可能要等到 socket 超时才退出，
+    // 在锁内 join 会让 snapshot 等命令全部阻塞、界面无响应。
+    drop(guard);
     let devices = Arc::clone(&current.devices);
-    if let Ok(mut table) = devices.lock() {
-        table.clear();
-    };
+    let threads = [
+        current.thread.take(),
+        current.transfer_thread.take(),
+        current.clipboard_thread.take(),
+    ];
+    std::thread::spawn(move || {
+        for handle in threads.into_iter().flatten() {
+            let _ = handle.join();
+        }
+        if let Ok(mut table) = devices.lock() {
+            table.clear();
+        }
+    });
 }
 
 pub fn snapshot() -> LanShareSnapshot {
