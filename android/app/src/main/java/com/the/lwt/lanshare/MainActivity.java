@@ -756,35 +756,145 @@ public class MainActivity extends Activity {
             toast("待发送列表为空");
             return;
         }
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(0, 8, 0, 0);
-        for (int i = 0; i < pendingUris.size(); i++) {
-            final int index = i;
-            TextView row = new TextView(this);
-            row.setText(queryDisplayName(pendingUris.get(i)));
-            row.setTextSize(13);
-            row.setTextColor(0xFF202020);
-            row.setPadding(40, 26, 40, 26);
-            row.setOnLongClickListener(v -> {
-                pendingUris.remove(index);
-                pendingSizes.remove(index);
-                refreshUi();
-                toast("已移除");
-                return true;
-            });
-            container.addView(row);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("待发送列表")
-                .setView(container)
-                .setPositiveButton("清空", (dialog, which) -> {
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(24), dp(20), dp(24), dp(4));
+
+        LinearLayout iconCard = new LinearLayout(this);
+        iconCard.setOrientation(LinearLayout.VERTICAL);
+        iconCard.setGravity(Gravity.CENTER);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0xFFEDF3FF);
+        iconBg.setCornerRadius(dp(12));
+        iconCard.setBackground(iconBg);
+        TextView iconText = new TextView(this);
+        iconText.setText("📄");
+        iconText.setTextSize(17);
+        iconText.setIncludeFontPadding(false);
+        iconText.setGravity(Gravity.CENTER);
+        iconCard.addView(iconText);
+        titleRow.addView(iconCard, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout textColumn = new LinearLayout(this);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView titleText = new TextView(this);
+        titleText.setText("待发送列表");
+        titleText.setTextSize(17);
+        titleText.setTextColor(0xFF202020);
+        textColumn.addView(titleText);
+        TextView subText = new TextView(this);
+        subText.setText(pendingUris.size() + " 个文件");
+        subText.setTextSize(13);
+        subText.setTextColor(0xFF77808F);
+        textColumn.addView(subText);
+        LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        columnParams.leftMargin = dp(16);
+        titleRow.addView(textColumn, columnParams);
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(24), dp(4), dp(24), dp(4));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setCustomTitle(titleRow)
+                .setView(scroll)
+                .setPositiveButton("清空", null)
+                .setNegativeButton("关闭", null)
+                .create();
+        dialogRef[0] = dialog;
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
                     pendingUris.clear();
                     pendingSizes.clear();
                     refreshUi();
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+                    toast("已清空");
+                    dialog.dismiss();
+                }));
+        fillPendingList(list, dialogRef);
+        dialog.show();
+    }
+
+    private String fileEmoji(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String extension = dot >= 0 ? lower.substring(dot + 1) : "";
+        if (extension.matches("png|jpg|jpeg|gif|webp|bmp|heic|heif|svg|ico|tif|tiff")) {
+            return "🖼️";
+        }
+        if (extension.matches("mp4|mov|avi|mkv|webm|flv|wmv|m4v")) {
+            return "🎬";
+        }
+        if (extension.matches("mp3|wav|flac|aac|ogg|m4a|wma|opus")) {
+            return "🎵";
+        }
+        if (extension.matches("zip|rar|7z|tar|gz|bz2|xz")) {
+            return "📦";
+        }
+        if (extension.matches("txt|md|pdf|doc|docx|xls|xlsx|ppt|pptx|json|xml|html|css|js|ts|csv")) {
+            return "📄";
+        }
+        return "📎";
+    }
+
+    private void fillPendingList(LinearLayout list, AlertDialog[] dialogRef) {
+        list.removeAllViews();
+        for (int i = 0; i < pendingUris.size(); i++) {
+            final Uri uri = pendingUris.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, dp(10));
+
+            String displayName = queryDisplayName(uri);
+            TextView icon = new TextView(this);
+            icon.setText(fileEmoji(displayName));
+            icon.setTextSize(16);
+            row.addView(icon);
+
+            TextView name = new TextView(this);
+            name.setText(displayName);
+            name.setTextSize(13);
+            name.setTextColor(0xFF202020);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            nameParams.leftMargin = dp(10);
+            row.addView(name, nameParams);
+
+            TextView remove = new TextView(this);
+            remove.setText("×");
+            remove.setTextSize(18);
+            remove.setTextColor(0xFF77808F);
+            remove.setPadding(dp(10), 0, 0, 0);
+            remove.setOnClickListener(v -> {
+                int index = pendingUris.indexOf(uri);
+                if (index < 0) {
+                    return;
+                }
+                pendingUris.remove(index);
+                if (index < pendingSizes.size()) {
+                    pendingSizes.remove(index);
+                }
+                if (pendingUris.isEmpty()) {
+                    if (dialogRef[0] != null) {
+                        dialogRef[0].dismiss();
+                    }
+                    toast("待发送列表已清空");
+                    return;
+                }
+                fillPendingList(list, dialogRef);
+                refreshUi();
+            });
+            row.addView(remove);
+            list.addView(row);
+        }
     }
 
     private void showHistoryDialog() {
