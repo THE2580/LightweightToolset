@@ -1,6 +1,6 @@
 # 当前现场
 
-- 2026-12-03：两端功能与 UI 基本完成并验收（后台保活、双向绑定、接收通知/自动打开均通过）。**当前任务：发送失败/中断时保留待发送列表（两端）**；之后历史页面改造；核心迁移专项暂缓。
+- 2026-12-03：两端功能与 UI 已基本完整可用并验收（后台保活、双向绑定、接收通知/自动打开、文本写剪贴板、失败保留列表、历史批次合并、发送文件夹已去除）。**下一步：手机端 App 图标**；核心迁移专项暂缓。
 - 开发版运行中（`%TEMP%\lwt-dev`，端口 1420/53321）；安卓 release 已装 `10CEAL024A000JR`。正式版进程由用户管理，**不要动**。
 - 工作树只剩既有 `window_pinner.rs` 换行差异与 `.codex/`，不处理。
 
@@ -11,7 +11,7 @@
 
 # Git / Working Tree
 
-- 分支 `master`；最新提交 `b791589 feat: require mutual binding to skip PIN and recover discovery after rebuild`；工作树仅剩 `window_pinner.rs` 与 `.codex/`。
+- 分支 `master`；最新提交 `d8fc8a0 docs: mark history rework done`；工作树仅剩 `window_pinner.rs` 与 `.codex/`。
 
 # Active Files
 
