@@ -920,6 +920,9 @@ struct Frame {
     /// 未绑定设备传输时需要接收方输入对方 PIN。
     #[serde(rename = "pinRequired", default)]
     pin_required: bool,
+    /// 发送方是否绑定了接收方（双向绑定才免 PIN）。
+    #[serde(rename = "boundToYou", default)]
+    bound_to_you: bool,
     /// PIN 帧携带的值。
     #[serde(default)]
     pin: String,
@@ -949,6 +952,7 @@ fn ack_frame(ok: bool, error: &str) -> Frame {
         rel_path: String::new(),
         source: String::new(),
         pin_required: false,
+        bound_to_you: false,
         pin: String::new(),
     }
 }
@@ -970,6 +974,7 @@ fn file_result_frame(kind: &str, name: &str, size: u64, ok: bool, error: &str) -
         rel_path: String::new(),
         source: String::new(),
         pin_required: false,
+        bound_to_you: false,
         pin: String::new(),
     }
 }
@@ -991,6 +996,7 @@ fn batch_frame(files: &[BatchFile], total_size: u64) -> Frame {
         rel_path: String::new(),
         source: String::new(),
         pin_required: false,
+        bound_to_you: false,
         pin: String::new(),
     }
 }
@@ -1127,7 +1133,7 @@ fn handle_incoming(
     if frame.from == self_id {
         return Ok(());
     }
-    if frame.pin_required && !pin_ctx.is_bound(&frame.from) {
+    if frame.pin_required && !(pin_ctx.is_bound(&frame.from) && frame.bound_to_you) {
         if let Err(message) = pin_ctx.confirm(&mut stream, &frame) {
             // 接收端（提交 PIN 的一方）也要有提示：写入传输状态，前端会显示错误。
             set_transfer_error(transfer, "recv", &frame.from_name, "", 0, &message);
@@ -1499,8 +1505,9 @@ impl PinContext {
     }
 
     /// 目标未绑定且本机设置了 PIN 时，需要对方接收方输入本机 PIN。
-    fn needs_pin(&self, device_id: &str) -> bool {
-        !self.is_bound(device_id) && !self.own_pin().is_empty()
+    fn needs_pin(&self, _device_id: &str) -> bool {
+        // 发送方只要本机 PIN 非空就要求校验；是否免校验由接收方按双向绑定判断。
+        !self.own_pin().is_empty()
     }
 
     /// 接收方：等待用户输入对方 PIN，然后发给发送方校验。
@@ -1676,6 +1683,7 @@ fn control_frame(kind: &str) -> Frame {
         rel_path: String::new(),
         source: String::new(),
         pin_required: false,
+        bound_to_you: false,
         pin: String::new(),
     }
 }
@@ -2160,6 +2168,7 @@ pub fn send_text(device_id: &str, text: &str) -> Result<(), String> {
         rel_path: String::new(),
         source: String::new(),
         pin_required: pin_ctx.needs_pin(device_id),
+        bound_to_you: pin_ctx.is_bound(device_id),
         pin: String::new(),
     };
     let payload = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
@@ -2251,6 +2260,7 @@ pub fn send_file(device_id: &str, path: &str) -> Result<(), String> {
                 &sender_transfer,
                 &sender_pin,
                 pin_required,
+                sender_pin.is_bound(&sender_device),
             ) {
                 Ok(()) => {
                     record_sent(
@@ -2304,6 +2314,7 @@ fn do_send_file(
     transfer: &Arc<Mutex<Option<TransferState>>>,
     pin_ctx: &PinContext,
     pin_required: bool,
+    bound_to_you: bool,
 ) -> Result<(), String> {
     let mut stream = connect_with_local_source(address)?;
     let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
@@ -2325,6 +2336,7 @@ fn do_send_file(
         rel_path: String::new(),
         source: String::new(),
         pin_required,
+        bound_to_you,
         pin: String::new(),
     };
     let bytes = serde_json::to_vec(&offer).map_err(|error| format!("序列化失败: {error}"))?;
@@ -2548,6 +2560,7 @@ pub fn send_files(device_id: &str, paths: &[String]) -> Result<(), String> {
                 &sender_transfer,
                 &sender_pin,
                 pin_required,
+                sender_pin.is_bound(&sender_device),
             ) {
                 Ok(()) => {
                     let history_entries: Vec<SentEntry> = entries
@@ -2617,6 +2630,7 @@ fn do_send_files(
     transfer: &Arc<Mutex<Option<TransferState>>>,
     pin_ctx: &PinContext,
     pin_required: bool,
+    bound_to_you: bool,
 ) -> Result<(), String> {
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
     let mut stream = connect_with_local_source(address)?;
@@ -2634,6 +2648,7 @@ fn do_send_files(
     batch.from = self_id.to_owned();
     batch.from_name = self_name.to_owned();
     batch.pin_required = pin_required;
+    batch.bound_to_you = bound_to_you;
     let bytes = serde_json::to_vec(&batch).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
 
@@ -2670,6 +2685,7 @@ fn do_send_files(
             rel_path: entry.rel_path.clone(),
             source: String::new(),
             pin_required: false,
+        bound_to_you: false,
             pin: String::new(),
         };
         let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;
@@ -2956,6 +2972,7 @@ fn send_text_to_device(
         rel_path: String::new(),
         source: source.to_owned(),
         pin_required: false,
+        bound_to_you: false,
         pin: String::new(),
     };
     let bytes = serde_json::to_vec(&frame).map_err(|error| format!("序列化失败: {error}"))?;

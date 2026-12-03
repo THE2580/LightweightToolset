@@ -1317,8 +1317,12 @@ public class MainActivity extends Activity {
     // ---- 发现 ----
 
     private void startDiscovery() {
-        if (running) {
+        if (running && socket != null && !socket.isClosed()) {
             return;
+        }
+        if (running) {
+            // 界面/进程重建后残留的运行标记：先清理旧 socket 与线程再重新开始。
+            stopDiscovery();
         }
         peers.clear();
         lastError = null;
@@ -1622,8 +1626,10 @@ public class MainActivity extends Activity {
                 return;
             }
             String type = json.optString("type");
-            if (json.optBoolean("pinRequired")
-                    && !json.optString("from").equals(boundPeerId)) {
+            String fromIdForPin = json.optString("from");
+            boolean mutualBound = fromIdForPin.equals(boundPeerId)
+                    && json.optBoolean("boundToYou");
+            if (json.optBoolean("pinRequired") && !mutualBound) {
                 if (!confirmPin(in, out, json, client)) {
                     return;
                 }
@@ -2847,7 +2853,8 @@ public class MainActivity extends Activity {
             batch.put("size", total);
             batch.put("files", files);
             String myPin = prefs().getString("pin", "");
-            batch.put("pinRequired", !myPin.isEmpty() && !targetId.equals(boundPeerId));
+            batch.put("pinRequired", !myPin.isEmpty());
+            batch.put("boundToYou", targetId.equals(boundPeerId));
             writeJsonFrame(out, batch);
 
             JSONObject ack = awaitAck(in, out, "batch_ack", socket);
@@ -3124,7 +3131,8 @@ public class MainActivity extends Activity {
                 json.put("fromName", selfName);
                 json.put("text", text);
                 String myPin = prefs().getString("pin", "");
-                json.put("pinRequired", !myPin.isEmpty() && !targetId.equals(boundPeerId));
+                json.put("pinRequired", !myPin.isEmpty());
+                json.put("boundToYou", targetId.equals(boundPeerId));
                 DataOutputStream out = new DataOutputStream(socket.getOutputStream());
                 writeJsonFrame(out, json);
 
