@@ -3192,8 +3192,22 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                       <strong style={{ alignItems: "center", display: "flex", gap: 6 }}>
                         {device.os === "android" ? <Smartphone size={14} /> : <Monitor size={14} />}
                         <span>{device.name}</span>
+                        {boundDeviceId === device.id ? (
+                          <span
+                            style={{
+                              alignSelf: "center",
+                              color: "#E0A100",
+                              display: "inline-flex",
+                              fontSize: 15,
+                              lineHeight: 1,
+                              position: "relative",
+                              top: -2,
+                            }}
+                          >
+                            ★
+                          </span>
+                        ) : null}
                         {device.note ? <span className="lan-share-note-tag">{device.note}</span> : null}
-                        {boundDeviceId === device.id ? " ★" : ""}
                       </strong>
                       <span>
                         {device.os} · {device.ip}

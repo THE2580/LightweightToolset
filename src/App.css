@@ -6,6 +6,7 @@
   text-rendering: optimizeLegibility;
   --app-bg: #ffffff;
   --panel-bg: #ffffff;
+  --lan-btn-bg: #f1f3f7;
   --muted-bg: #f8fafc;
   --text: #111b31;
   --muted-text: #687896;
@@ -36,6 +37,7 @@
   background: #171717;
   --app-bg: #171717;
   --panel-bg: #212121;
+  --lan-btn-bg: #2c2c2c;
   --muted-bg: #1d1d1d;
   --text: #ececec;
   --muted-text: #b4b4b4;
@@ -1001,7 +1003,7 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--text);
-  background: var(--panel-bg);
+  background: var(--lan-btn-bg);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
