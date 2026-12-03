@@ -784,6 +784,9 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; col
   font-size: 15px;
 }
 .lan-share-page .lan-share-self {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin: 0 0 10px;
   color: var(--muted-text);
   font-size: 11px;

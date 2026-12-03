@@ -33,7 +33,7 @@ public class LanShareService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("局域网互传运行中")
                 .setContentText("后台保持设备发现与接收")
                 .setOngoing(true)

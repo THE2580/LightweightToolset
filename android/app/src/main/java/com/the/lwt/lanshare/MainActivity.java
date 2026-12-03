@@ -541,9 +541,7 @@ public class MainActivity extends Activity {
         sendFileButton = actionButton("发送文件（0）", true);
         sendFileButton.setOnClickListener(v -> sendFileNow());
         row2.addView(sendFileButton);
-        Button openLatest = actionButton("打开最近", false);
-        openLatest.setOnClickListener(v -> openLatestFile());
-        row2.addView(openLatest);
+
         column.addView(row2);
 
         root.addView(scroll, new LinearLayout.LayoutParams(
@@ -1349,6 +1347,12 @@ public class MainActivity extends Activity {
                 prefs().edit().putBoolean("auto_start", checked).apply());
         container.addView(autoStart);
 
+        Button openLatest = new Button(this);
+        openLatest.setText("打开最近收到的文件");
+        openLatest.setAllCaps(false);
+        openLatest.setOnClickListener(v -> openLatestFile());
+        container.addView(openLatest);
+
         Button battery = new Button(this);
         battery.setText("忽略电池优化");
         battery.setAllCaps(false);
@@ -1403,7 +1407,10 @@ public class MainActivity extends Activity {
         if (!running) {
             statusView.setText("已停止" + (lastError != null ? "\n错误：" + lastError : ""));
         } else {
-            statusView.setText("扫描中 · 本机 " + selfName + " (" + selfIp + ")"
+            String pin = prefs().getString("pin", "");
+            statusView.setText("设备名称：" + selfName
+                    + "\n设备PIN：" + (pin.isEmpty() ? "--" : pin)
+                    + "\n设备IP：" + selfIp
                     + (lastError != null ? "\n错误：" + lastError : ""));
         }
 
@@ -2169,7 +2176,7 @@ public class MainActivity extends Activity {
             PendingIntent pending = PendingIntent.getActivity(this, 1, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(this, CHANNEL_ID_HIGH)
-                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle("需要输入 PIN")
                     .setContentText(deviceName + " 请求发送，点击输入 PIN")
                     .setContentIntent(pending)
@@ -2193,7 +2200,7 @@ public class MainActivity extends Activity {
             PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(this, CHANNEL_ID_HIGH)
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle("局域网互传")
                     .setContentText(summary)
                     .setContentIntent(pending)

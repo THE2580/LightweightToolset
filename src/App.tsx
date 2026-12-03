@@ -3172,7 +3172,9 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         <>
           <h2>在线设备（{devices.length}）</h2>
           <p className="lan-share-self">
-            扫描中 · 本机：{snapshot.selfName} · {snapshot.localIps.join(" / ")}
+            <span>设备名称：{snapshot.selfName}</span>
+            <span>设备PIN：{(snapshot.pin ?? "").trim() || "--"}</span>
+            <span>设备IP：{snapshot.localIps.join(" / ")}</span>
           </p>
           {devices.length === 0 ? (
             <p>暂未发现在线设备。请确认手机端「局域网互传」已打开并停留在前台。</p>
@@ -3265,15 +3267,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               placeholder={selected ? `发送给 ${selected.name}…` : "先在上方选择一台设备，再输入要发送的文本"}
               value={draft}
             />
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <button onClick={() => void chooseFiles()} type="button">
-                选择文件…
-              </button>
-              <button onClick={() => setPendingDialog(true)} type="button">
-                待发送列表（{pendingPaths.length}）
-              </button>
-            </div>
-            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12 }}>
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
               <button
                 className="lan-share-primary"
                 disabled={sendingKind !== null || !selected || !draft.trim()}
@@ -3290,8 +3284,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               >
                 {sendingKind === "files" ? "发送中…" : `发送文件（${pendingPaths.length}）`}
               </button>
-              <button onClick={() => void openLatestReceived()} type="button">
-                打开最近收到的文件
+              <button onClick={() => void chooseFiles()} type="button">
+                选择文件…
+              </button>
+              <button onClick={() => setPendingDialog(true)} type="button">
+                待发送列表（{pendingPaths.length}）
               </button>
             </div>
           </div>
@@ -3732,7 +3729,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                 <div className="lan-share-dialog-body">
                   {pendingPaths.length === 0 ? (
                     <div style={{ alignItems: "center", color: "var(--muted-text)", display: "flex", flex: 1, fontSize: 12, justifyContent: "center", minHeight: 120 }}>
-                      暂无待发送项。先点「选择文件…」或「选择文件夹…」。
+                      暂无待发送项。先点「选择文件…」。
                     </div>
                   ) : (
                     <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
