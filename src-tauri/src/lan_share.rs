@@ -1259,6 +1259,11 @@ fn receive_file(
             }
             persist_history();
             finish_transfer(transfer, done);
+            #[cfg(windows)]
+            {
+                // 单文件接收完成后自动打开所在位置并选中。
+                let _ = open_folder_and_select(&target.to_string_lossy());
+            }
             Ok(())
         }
         Err(message) => {
@@ -1869,6 +1874,7 @@ fn receive_batch(
     let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
 
     let mut done_total = 0u64;
+    let mut last_target: Option<std::path::PathBuf> = None;
     for (index, expected) in files.iter().enumerate() {
         let payload = read_frame(&mut stream)?;
         let file_frame = serde_json::from_slice::<Frame>(&payload)
@@ -1954,6 +1960,7 @@ fn receive_batch(
             return Err(message);
         }
         std::fs::rename(&temp, &target).map_err(|error| format!("保存文件失败: {error}"))?;
+        last_target = Some(target.clone());
 
         let done = file_result_frame("file_done", &display_name, size, true, "");
         let bytes = serde_json::to_vec(&done).map_err(|error| error.to_string())?;
@@ -1982,6 +1989,15 @@ fn receive_batch(
         }
     }
     finish_transfer(transfer, done_total);
+    #[cfg(windows)]
+    {
+        // 批次只有一个文件时，等价于单文件传输，接收完成后自动打开所在位置。
+        if files.len() == 1 {
+            if let Some(path) = &last_target {
+                let _ = open_folder_and_select(&path.to_string_lossy());
+            }
+        }
+    }
     Ok(())
 }
 

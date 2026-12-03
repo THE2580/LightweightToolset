@@ -722,6 +722,20 @@ public class MainActivity extends Activity {
         return params;
     }
 
+    private TextView actionChip(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(12);
+        view.setTextColor(0xFF2B63E8);
+        view.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFFFFF);
+        bg.setStroke(2, 0xFFC9D6F0);
+        bg.setCornerRadius(dp(6));
+        view.setBackground(bg);
+        return view;
+    }
+
     private GradientDrawable primaryButtonBackground() {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF2B63E8);
@@ -1060,7 +1074,16 @@ public class MainActivity extends Activity {
         nameRow.addView(icon);
 
         TextView name = new TextView(this);
-        name.setText(peer.name + (id.equals(boundPeerId) ? " ★" : ""));
+        if (id.equals(boundPeerId)) {
+            android.text.SpannableStringBuilder label =
+                    new android.text.SpannableStringBuilder(peer.name + " ★");
+            label.setSpan(new android.text.style.ForegroundColorSpan(0xFFE0A100),
+                    peer.name.length(), label.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            name.setText(label);
+        } else {
+            name.setText(peer.name);
+        }
         name.setTextSize(16);
         name.setTextColor(0xFF202020);
         name.setPadding(12, 0, 0, 0);
@@ -1092,6 +1115,24 @@ public class MainActivity extends Activity {
         sub.setPadding(26, 6, 0, 0);
         card.addView(sub);
 
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(0, dp(10), 0, 0);
+        actions.setVisibility(selected ? View.VISIBLE : View.GONE);
+        TextView noteAction = actionChip("备注");
+        noteAction.setOnClickListener(v -> promptNote(id, peer));
+        actions.addView(noteAction, new LinearLayout.LayoutParams(0, dp(30), 1f));
+        TextView bindAction = actionChip(id.equals(boundPeerId) ? "取消绑定" : "绑定");
+        bindAction.setOnClickListener(v -> {
+            selectedPeerId = id;
+            toggleBind();
+            refreshUi();
+        });
+        LinearLayout.LayoutParams bindParams = new LinearLayout.LayoutParams(0, dp(30), 1f);
+        bindParams.leftMargin = dp(8);
+        actions.addView(bindAction, bindParams);
+        card.addView(actions);
+
         card.setOnClickListener(v -> {
             if (id.equals(selectedPeerId)) {
                 boolean onlyBound = peers.size() == 1 && id.equals(boundPeerId);
@@ -1103,11 +1144,6 @@ public class MainActivity extends Activity {
             }
             refreshUi();
         });
-        card.setOnLongClickListener(v -> {
-            promptNote(id, peer);
-            return true;
-        });
-
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         params.bottomMargin = 16;
@@ -1523,6 +1559,9 @@ public class MainActivity extends Activity {
         writeFileAck(out, "file_done", name, size, true, "");
         finishProgress("recv", name, size, done, true, null, startedAt);
         refreshUi();
+        if (published != null) {
+            openWithChooser(published, name);
+        }
     }
 
     private void receiveBatch(Socket client, DataInputStream in, DataOutputStream out, JSONObject batch)
@@ -1545,6 +1584,8 @@ public class MainActivity extends Activity {
         long startedAt = System.currentTimeMillis();
         String fromName = batch.optString("fromName", "未知设备");
         long doneTotal = 0;
+        Uri lastPublished = null;
+        String lastName = null;
         try {
             for (int index = 0; index < files.length(); index++) {
                 JSONObject expected = files.getJSONObject(index);
@@ -1570,6 +1611,8 @@ public class MainActivity extends Activity {
                     temp.delete();
                 }
                 writeJsonFrame(out, fileAckJson("file_done", displayName, size, true, ""));
+                lastPublished = published;
+                lastName = displayName;
                 synchronized (receivedFiles) {
                     receivedFiles.add(new ReceivedFile(displayName, published.toString(), size,
                             fromName, System.currentTimeMillis()));
@@ -1585,6 +1628,25 @@ public class MainActivity extends Activity {
         }
         finishProgress("recv", files.length() + " 个文件", total, doneTotal, true, null, startedAt);
         refreshUi();
+        if (files.length() == 1 && lastPublished != null) {
+            openWithChooser(lastPublished, lastName);
+        }
+    }
+
+    private void openWithChooser(Uri uri, String name) {
+        try {
+            String extension = MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name == null ? "" : name));
+            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+            if (mime == null) {
+                mime = "*/*";
+            }
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(intent, "选择打开方式"));
+        } catch (Exception error) {
+            toast("无法打开文件：" + error);
+        }
     }
 
     private JSONObject batchAckJson(boolean ok, String error) {
@@ -1797,11 +1859,54 @@ public class MainActivity extends Activity {
     }
 
     private void promptNote(String id, Peer peer) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(4), dp(24), 0);
         EditText input = new EditText(this);
         input.setText(noteOf(id));
+        input.setHint("未设置备注");
+        container.addView(input);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(24), dp(20), dp(24), dp(4));
+
+        LinearLayout iconCard = new LinearLayout(this);
+        iconCard.setOrientation(LinearLayout.VERTICAL);
+        iconCard.setGravity(Gravity.CENTER);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0xFFEDF3FF);
+        iconBg.setCornerRadius(dp(12));
+        iconCard.setBackground(iconBg);
+        TextView iconText = new TextView(this);
+        iconText.setText("✎");
+        iconText.setTextSize(17);
+        iconText.setIncludeFontPadding(false);
+        iconText.setGravity(Gravity.CENTER);
+        iconCard.addView(iconText);
+        titleRow.addView(iconCard, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout textColumn = new LinearLayout(this);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView titleText = new TextView(this);
+        titleText.setText("设备备注");
+        titleText.setTextSize(17);
+        titleText.setTextColor(0xFF202020);
+        textColumn.addView(titleText);
+        TextView subText = new TextView(this);
+        subText.setText(peer.name);
+        subText.setTextSize(13);
+        subText.setTextColor(0xFF77808F);
+        textColumn.addView(subText);
+        LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        columnParams.leftMargin = dp(16);
+        titleRow.addView(textColumn, columnParams);
+
         new AlertDialog.Builder(this)
-                .setTitle("备注：" + peer.name)
-                .setView(input)
+                .setCustomTitle(titleRow)
+                .setView(container)
                 .setPositiveButton("保存", (dialog, which) -> setNote(id, input.getText().toString()))
                 .setNegativeButton("取消", null)
                 .show();
