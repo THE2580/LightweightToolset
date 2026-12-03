@@ -10,7 +10,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -101,6 +103,7 @@ public class MainActivity extends Activity {
     private final Map<String, Peer> peers = Collections.synchronizedMap(new LinkedHashMap<>());
     private final List<TextMessage> inbox = Collections.synchronizedList(new ArrayList<>());
     private final List<ReceivedFile> receivedFiles = Collections.synchronizedList(new ArrayList<>());
+    private final List<SentFile> sentFiles = Collections.synchronizedList(new ArrayList<>());
 
     private TextView statusView;
     private TextView progressView;
@@ -175,6 +178,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final class SentFile {
+        final String name;
+        final long size;
+        final String targetName;
+        final long sentAt;
+        final boolean ok;
+        final String error;
+
+        SentFile(String name, long size, String targetName, long sentAt, boolean ok, String error) {
+            this.name = name;
+            this.size = size;
+            this.targetName = targetName;
+            this.sentAt = sentAt;
+            this.ok = ok;
+            this.error = error;
+        }
+    }
+
     private static final class ReceivedFile {
         final String name;
         final String path;
@@ -195,6 +216,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         boundPeerId = prefs().getString("bound_peer", null);
+        loadHistory();
         buildUi();
         handleShareIntent(getIntent());
     }
@@ -451,36 +473,26 @@ public class MainActivity extends Activity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setPadding(0, 16, 0, 0);
-        pickButton = new Button(this);
-        pickButton.setText("选择文件…");
-        pickButton.setAllCaps(false);
+        pickButton = actionButton("选择文件…", false);
         pickButton.setOnClickListener(v -> pickFile());
-        row1.addView(pickButton, weighted());
-        pendingButton = new Button(this);
-        pendingButton.setText("待发送列表（0）");
-        pendingButton.setAllCaps(false);
+        row1.addView(pickButton);
+        pendingButton = actionButton("待发送列表（0）", false);
         pendingButton.setOnClickListener(v -> showPendingDialog());
-        row1.addView(pendingButton, weighted());
+        row1.addView(pendingButton);
         column.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, 12, 0, 0);
-        sendButton = new Button(this);
-        sendButton.setText("发送文本");
-        sendButton.setAllCaps(false);
+        sendButton = actionButton("发送文本", true);
         sendButton.setOnClickListener(v -> sendText());
-        row2.addView(sendButton, weighted());
-        sendFileButton = new Button(this);
-        sendFileButton.setText("发送文件（0）");
-        sendFileButton.setAllCaps(false);
+        row2.addView(sendButton);
+        sendFileButton = actionButton("发送文件（0）", true);
         sendFileButton.setOnClickListener(v -> sendFileNow());
-        row2.addView(sendFileButton, weighted());
-        Button openLatest = new Button(this);
-        openLatest.setText("打开最近");
-        openLatest.setAllCaps(false);
+        row2.addView(sendFileButton);
+        Button openLatest = actionButton("打开最近", false);
         openLatest.setOnClickListener(v -> openLatestFile());
-        row2.addView(openLatest, weighted());
+        row2.addView(openLatest);
         column.addView(row2);
 
         root.addView(scroll, new LinearLayout.LayoutParams(
@@ -528,11 +540,64 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    private Button actionButton(String text, boolean primary) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTextColor(new ColorStateList(
+                new int[][]{
+                        new int[]{-android.R.attr.state_enabled},
+                        new int[]{}
+                },
+                new int[]{
+                        primary ? 0xFFFFFFFF : 0xFF9AA3B2,
+                        primary ? 0xFFFFFFFF : 0xFF555555
+                }));
+        button.setBackground(buttonBackground(primary));
+        button.setElevation(dp(2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        params.setMargins(6, 0, 6, 0);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private GradientDrawable buttonColor(int color, boolean outlined) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(4));
+        if (outlined) {
+            bg.setStroke(2, 0xFFE2E6ED);
+        }
+        return bg;
+    }
+
+    private StateListDrawable buttonBackground(boolean primary) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},
+                buttonColor(primary ? 0xFFB9CCF5 : 0xFFE0E4EA, !primary));
+        states.addState(new int[]{android.R.attr.state_pressed},
+                buttonColor(primary ? 0xFF1E4FD0 : 0xFFC2CAD6, !primary));
+        states.addState(new int[]{}, buttonColor(primary ? 0xFF2B63E8 : 0xFFD3D9E2, !primary));
+        return states;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     private LinearLayout.LayoutParams weighted() {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         params.setMargins(6, 0, 6, 0);
         return params;
+    }
+
+    private GradientDrawable primaryButtonBackground() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF2B63E8);
+        bg.setCornerRadius(14);
+        return bg;
     }
 
     private GradientDrawable inputBackground() {
@@ -580,37 +645,133 @@ public class MainActivity extends Activity {
     }
 
     private void showHistoryDialog() {
-        List<ReceivedFile> snapshot;
-        synchronized (receivedFiles) {
-            snapshot = new ArrayList<>(receivedFiles);
-        }
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(0, 8, 0, 0);
-        if (snapshot.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("暂无。手机端收到的文件会出现在这里。");
-            empty.setTextColor(0xFF888888);
-            empty.setPadding(40, 32, 40, 32);
-            container.addView(empty);
-        } else {
-            for (int i = snapshot.size() - 1; i >= 0; i--) {
-                ReceivedFile file = snapshot.get(i);
-                TextView row = new TextView(this);
-                row.setText(file.name + "\n" + formatSize(file.size) + " · 来自 " + file.fromName);
-                row.setTextSize(13);
-                row.setTextColor(0xFF202020);
-                row.setPadding(40, 24, 40, 24);
-                container.addView(row);
-            }
-        }
+
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(32, 8, 32, 8);
+        Button receivedTab = new Button(this);
+        receivedTab.setText("接收");
+        receivedTab.setAllCaps(false);
+        Button sentTab = new Button(this);
+        sentTab.setText("发送");
+        sentTab.setAllCaps(false);
+        tabs.addView(receivedTab, weighted());
+        tabs.addView(sentTab, weighted());
+        container.addView(tabs);
+
+        LinearLayout listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(container);
-        new AlertDialog.Builder(this)
+        scroll.addView(listContainer);
+        container.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final boolean[] showReceived = {true};
+        final Runnable[] rebuildRef = new Runnable[1];
+        rebuildRef[0] = () -> {
+            listContainer.removeAllViews();
+            if (showReceived[0]) {
+                List<ReceivedFile> snapshot;
+                synchronized (receivedFiles) {
+                    snapshot = new ArrayList<>(receivedFiles);
+                }
+                if (snapshot.isEmpty()) {
+                    listContainer.addView(historyEmpty("暂无。手机端收到的文件会出现在这里。"));
+                } else {
+                    for (int i = snapshot.size() - 1; i >= 0; i--) {
+                        ReceivedFile file = snapshot.get(i);
+                        TextView row = historyRow(file.name + "\n" + formatSize(file.size)
+                                + " · 来自 " + file.fromName);
+                        row.setOnLongClickListener(v -> {
+                            synchronized (receivedFiles) {
+                                receivedFiles.remove(file);
+                            }
+                            persistHistory();
+                            rebuildRef[0].run();
+                            toast("已删除");
+                            return true;
+                        });
+                        listContainer.addView(row);
+                    }
+                }
+            } else {
+                List<SentFile> snapshot;
+                synchronized (sentFiles) {
+                    snapshot = new ArrayList<>(sentFiles);
+                }
+                if (snapshot.isEmpty()) {
+                    listContainer.addView(historyEmpty("暂无。你发送的文件会出现在这里。"));
+                } else {
+                    for (int i = snapshot.size() - 1; i >= 0; i--) {
+                        SentFile file = snapshot.get(i);
+                        TextView row = historyRow(file.name + "\n" + formatSize(file.size)
+                                + " · 发给 " + file.targetName + (file.ok ? "" : " · 失败：" + file.error));
+                        row.setOnLongClickListener(v -> {
+                            synchronized (sentFiles) {
+                                sentFiles.remove(file);
+                            }
+                            persistHistory();
+                            rebuildRef[0].run();
+                            toast("已删除");
+                            return true;
+                        });
+                        listContainer.addView(row);
+                    }
+                }
+            }
+        };
+        receivedTab.setOnClickListener(v -> {
+            showReceived[0] = true;
+            rebuildRef[0].run();
+        });
+        sentTab.setOnClickListener(v -> {
+            showReceived[0] = false;
+            rebuildRef[0].run();
+        });
+        rebuildRef[0].run();
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("文件传输历史")
-                .setView(scroll)
+                .setView(container)
+                .setPositiveButton("清空", null)
                 .setNegativeButton("关闭", null)
-                .show();
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (showReceived[0]) {
+                    synchronized (receivedFiles) {
+                        receivedFiles.clear();
+                    }
+                } else {
+                    synchronized (sentFiles) {
+                        sentFiles.clear();
+                    }
+                }
+                persistHistory();
+                rebuildRef[0].run();
+                toast("已清空");
+            });
+        });
+        dialog.show();
+    }
+
+    private TextView historyRow(String text) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextSize(13);
+        row.setTextColor(0xFF202020);
+        row.setPadding(40, 24, 40, 24);
+        return row;
+    }
+
+    private TextView historyEmpty(String text) {
+        TextView empty = new TextView(this);
+        empty.setText(text);
+        empty.setTextColor(0xFF888888);
+        empty.setPadding(40, 32, 40, 32);
+        return empty;
     }
 
     private void showSettingsDialog() {
@@ -706,9 +867,14 @@ public class MainActivity extends Activity {
             }
         }
 
-        sendButton.setEnabled(running && selectedPeerId != null);
+        sendButton.setEnabled(running && selectedPeerId != null
+                && !input.getText().toString().trim().isEmpty());
         sendFileButton.setEnabled(running && selectedPeerId != null && !pendingUris.isEmpty());
         sendFileButton.setText(pendingUris.isEmpty() ? "发送文件" : "发送文件（" + pendingUris.size() + "）");
+        if (pendingButton != null) {
+            pendingButton.setText("待发送列表（" + pendingUris.size() + "）");
+            pendingButton.setEnabled(running);
+        }
         pickButton.setEnabled(running);
         bindButton.setEnabled(running && selectedPeerId != null);
         bindButton.setText(selectedPeerId != null && selectedPeerId.equals(boundPeerId)
@@ -1137,7 +1303,7 @@ public class MainActivity extends Activity {
             String type = json.optString("type");
             if (json.optBoolean("pinRequired")
                     && !json.optString("from").equals(boundPeerId)) {
-                if (!confirmPin(in, out, json)) {
+                if (!confirmPin(in, out, json, client)) {
                     return;
                 }
             }
@@ -1224,6 +1390,7 @@ public class MainActivity extends Activity {
                 receivedFiles.remove(0);
             }
         }
+        persistHistory();
         writeFileAck(out, "file_done", name, size, true, "");
         finishProgress("recv", name, size, done, true, null, startedAt);
         refreshUi();
@@ -1529,11 +1696,14 @@ public class MainActivity extends Activity {
     }
 
     /** 发送方：读回执；对端先发 PIN 帧时校验并回结果，再读真正的 ack。 */
-    private JSONObject awaitAck(DataInputStream in, DataOutputStream out, String expectedType)
-            throws IOException {
+    private JSONObject awaitAck(DataInputStream in, DataOutputStream out, String expectedType,
+                                Socket socket) throws IOException {
         boolean pinUsed = false;
         try {
+            // PIN 等待期间对方可能停在输入弹窗（最长 20 秒），放宽读超时。
+            socket.setSoTimeout(25000);
             JSONObject reply = readJsonFrame(in);
+            socket.setSoTimeout(60000);
             if ("pin".equals(reply.optString("type"))) {
                 String myPin = prefs().getString("pin", "");
                 boolean ok = !myPin.isEmpty() && myPin.equals(reply.optString("pin"));
@@ -1588,48 +1758,149 @@ public class MainActivity extends Activity {
     }
 
     /** 接收方：等用户输入对方 PIN 并让发送方校验。 */
-    private boolean confirmPin(DataInputStream in, DataOutputStream out, JSONObject json)
-            throws IOException {
+    private boolean confirmPin(DataInputStream in, DataOutputStream out, JSONObject json,
+                               Socket client) throws IOException {
         String deviceName = json.optString("fromName", "未知设备");
         int emptyCount = 0;
         while (true) {
             final String[] input = new String[1];
             final CountDownLatch latch = new CountDownLatch(1);
+            final AlertDialog[] dialogRef = new AlertDialog[1];
+            final TextView[] titleRef = new TextView[1];
             runOnUiThread(() -> {
+                LinearLayout content = new LinearLayout(this);
+                content.setOrientation(LinearLayout.VERTICAL);
+                content.setPadding(48, 8, 48, 0);
                 EditText field = new EditText(this);
                 field.setInputType(InputType.TYPE_CLASS_NUMBER);
-                new AlertDialog.Builder(this)
-                        .setTitle(deviceName + " 请求发送")
-                        .setMessage("请输入对方 PIN 才能接收")
-                        .setView(field)
-                        .setPositiveButton("确认", (dialog, which) -> {
+                content.addView(field);
+                LinearLayout titleRow = new LinearLayout(this);
+                titleRow.setOrientation(LinearLayout.HORIZONTAL);
+                titleRow.setGravity(Gravity.CENTER_VERTICAL);
+                titleRow.setPadding(48, 24, 48, 8);
+
+                LinearLayout iconCard = new LinearLayout(this);
+                iconCard.setOrientation(LinearLayout.VERTICAL);
+                iconCard.setGravity(Gravity.CENTER);
+                GradientDrawable iconBg = new GradientDrawable();
+                iconBg.setColor(0xFFEDF3FF);
+                iconBg.setCornerRadius(dp(16));
+                iconCard.setBackground(iconBg);
+                TextView iconText = new TextView(this);
+                iconText.setText("🔑");
+                iconText.setTextSize(17);
+                iconText.setIncludeFontPadding(false);
+                iconText.setGravity(Gravity.CENTER);
+                iconCard.addView(iconText);
+                titleRow.addView(iconCard, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+                LinearLayout textColumn = new LinearLayout(this);
+                textColumn.setOrientation(LinearLayout.VERTICAL);
+                TextView titleText = new TextView(this);
+                titleText.setText("PIN 校验（剩余 20 秒）");
+                titleText.setTextSize(17);
+                titleText.setTextColor(0xFF202020);
+                textColumn.addView(titleText);
+                TextView subText = new TextView(this);
+                subText.setText(deviceName + " 请求发送，需要输入对方 PIN");
+                subText.setTextSize(13);
+                subText.setTextColor(0xFF77808F);
+                textColumn.addView(subText);
+                LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                columnParams.leftMargin = dp(16);
+                titleRow.addView(textColumn, columnParams);
+                titleRef[0] = titleText;
+                AlertDialog dialog = new AlertDialog.Builder(this)
+                        .setCustomTitle(titleRow)
+                        .setView(content)
+                        .setPositiveButton("确认", (d, which) -> {
                             input[0] = field.getText().toString().trim();
                             latch.countDown();
                         })
-                        .setNegativeButton("拒绝", (dialog, which) -> {
+                        .setNegativeButton("拒绝", (d, which) -> {
                             input[0] = null;
                             latch.countDown();
                         })
-                        .setOnCancelListener(dialog -> {
+                        .setOnCancelListener(d -> {
                             input[0] = null;
                             latch.countDown();
                         })
-                        .show();
+                        .create();
+                dialogRef[0] = dialog;
+                dialog.show();
             });
-            try {
-                if (!latch.await(60, TimeUnit.SECONDS)) {
-                    writePinResult(out, false, "对方未确认接收");
-                    runOnUiThread(() -> toast("等待 PIN 超时"));
-                    return false;
+
+            final Handler tickHandler = new Handler(Looper.getMainLooper());
+            final int[] remain = {20};
+            Runnable tick = new Runnable() {
+                @Override
+                public void run() {
+                    remain[0] -= 1;
+                    if (remain[0] <= 0) {
+                        return;
+                    }
+                    if (dialogRef[0] != null && dialogRef[0].isShowing()) {
+                        if (titleRef[0] != null) {
+                            titleRef[0].setText("PIN 校验（剩余 " + remain[0] + " 秒）");
+                        }
+                    }
+                    tickHandler.postDelayed(this, 1000);
                 }
-                if (input[0] == null) {
-                    writePinResult(out, false, "对方未确认接收");
-                    runOnUiThread(() -> toast("您已拒绝接收"));
-                    return false;
+            };
+            tickHandler.postDelayed(tick, 1000);
+
+            long deadline = System.currentTimeMillis() + 20_000;
+            boolean answered = false;
+            boolean disconnected = false;
+            try {
+                while (System.currentTimeMillis() < deadline) {
+                    if (latch.await(500, TimeUnit.MILLISECONDS)) {
+                        answered = true;
+                        break;
+                    }
+                    // 等待输入期间探测对方是否断开（读取不应有数据，EOF/异常即断开）。
+                    try {
+                        client.setSoTimeout(200);
+                        int value = in.read();
+                        if (value == -1) {
+                            disconnected = true;
+                            break;
+                        }
+                    } catch (SocketTimeoutException ignored) {
+                    } catch (IOException error) {
+                        disconnected = true;
+                        break;
+                    } finally {
+                        try {
+                            client.setSoTimeout(6000);
+                        } catch (IOException ignored) {
+                        }
+                    }
                 }
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
+                disconnected = true;
+            }
+            tickHandler.removeCallbacks(tick);
+            runOnUiThread(() -> {
+                if (dialogRef[0] != null && dialogRef[0].isShowing()) {
+                    dialogRef[0].dismiss();
+                }
+            });
+            if (disconnected) {
                 writePinResult(out, false, "对方未确认接收");
+                runOnUiThread(() -> toast("对方已断开连接"));
+                return false;
+            }
+            if (!answered) {
+                writePinResult(out, false, "对方未确认接收");
+                runOnUiThread(() -> toast("等待 PIN 超时"));
+                return false;
+            }
+            if (input[0] == null) {
+                writePinResult(out, false, "对方未确认接收");
+                runOnUiThread(() -> toast("您已拒绝接收"));
                 return false;
             }
             String value = input[0];
@@ -2034,7 +2305,7 @@ public class MainActivity extends Activity {
             batch.put("pinRequired", !myPin.isEmpty() && !targetId.equals(boundPeerId));
             writeJsonFrame(out, batch);
 
-            JSONObject ack = awaitAck(in, out, "batch_ack");
+            JSONObject ack = awaitAck(in, out, "batch_ack", socket);
             if (!ack.optBoolean("ok")) {
                 throw new IOException(ack.optString("error", "对方拒收"));
             }
@@ -2073,10 +2344,26 @@ public class MainActivity extends Activity {
             }
 
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, true, null, startedAt);
+            synchronized (sentFiles) {
+                sentFiles.add(new SentFile(uris.size() + " 个文件", total, target.name,
+                        System.currentTimeMillis(), true, ""));
+                while (sentFiles.size() > RECEIVED_LIMIT) {
+                    sentFiles.remove(0);
+                }
+            }
+            persistHistory();
             runOnUiThread(() -> toast("已发送 " + uris.size() + " 个文件"));
         } catch (Exception error) {
             finishProgress("send", uris.size() + " 个文件", total, doneTotal, false,
                     friendlyError(error), startedAt);
+            synchronized (sentFiles) {
+                sentFiles.add(new SentFile(uris.size() + " 个文件", total, target.name,
+                        System.currentTimeMillis(), false, friendlyError(error)));
+                while (sentFiles.size() > RECEIVED_LIMIT) {
+                    sentFiles.remove(0);
+                }
+            }
+            persistHistory();
             runOnUiThread(() -> toast("发送文件失败：" + friendlyError(error)));
         } finally {
             if (socket != null) {
@@ -2117,13 +2404,28 @@ public class MainActivity extends Activity {
     }
 
     private static TypedFrame readTypedFrame(DataInputStream in) throws IOException {
-        int length = in.readInt();
+        int length;
+        try {
+            length = in.readInt();
+        } catch (SocketTimeoutException error) {
+            throw new IOException("读取失败: 等待对方响应超时", error);
+        } catch (IOException error) {
+            throw new IOException("读取失败: 对方已断开连接", error);
+        }
         if (length <= 0 || length > MAX_FRAME_BYTES + 1) {
             throw new IOException("报文长度非法");
         }
-        int kind = in.readUnsignedByte();
-        byte[] payload = new byte[length - 1];
-        in.readFully(payload);
+        int kind;
+        byte[] payload;
+        try {
+            kind = in.readUnsignedByte();
+            payload = new byte[length - 1];
+            in.readFully(payload);
+        } catch (SocketTimeoutException error) {
+            throw new IOException("读取失败: 等待对方响应超时", error);
+        } catch (IOException error) {
+            throw new IOException("读取失败: 对方已断开连接", error);
+        }
         return new TypedFrame(kind, payload);
     }
 
@@ -2136,6 +2438,66 @@ public class MainActivity extends Activity {
             return new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
         } catch (Exception error) {
             throw new IOException("报文解析失败", error);
+        }
+    }
+
+    private void persistHistory() {
+        try {
+            JSONArray receivedArray = new JSONArray();
+            synchronized (receivedFiles) {
+                for (ReceivedFile file : receivedFiles) {
+                    JSONObject item = new JSONObject();
+                    item.put("name", file.name);
+                    item.put("path", file.path);
+                    item.put("size", file.size);
+                    item.put("fromName", file.fromName);
+                    item.put("receivedAt", file.receivedAt);
+                    receivedArray.put(item);
+                }
+            }
+            JSONArray sentArray = new JSONArray();
+            synchronized (sentFiles) {
+                for (SentFile file : sentFiles) {
+                    JSONObject item = new JSONObject();
+                    item.put("name", file.name);
+                    item.put("size", file.size);
+                    item.put("targetName", file.targetName);
+                    item.put("sentAt", file.sentAt);
+                    item.put("ok", file.ok);
+                    item.put("error", file.error);
+                    sentArray.put(item);
+                }
+            }
+            prefs().edit()
+                    .putString("history_received", receivedArray.toString())
+                    .putString("history_sent", sentArray.toString())
+                    .apply();
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private void loadHistory() {
+        try {
+            JSONArray receivedArray = new JSONArray(prefs().getString("history_received", "[]"));
+            synchronized (receivedFiles) {
+                receivedFiles.clear();
+                for (int i = 0; i < receivedArray.length(); i++) {
+                    JSONObject item = receivedArray.getJSONObject(i);
+                    receivedFiles.add(new ReceivedFile(item.optString("name"), item.optString("path"),
+                            item.optLong("size"), item.optString("fromName"), item.optLong("receivedAt")));
+                }
+            }
+            JSONArray sentArray = new JSONArray(prefs().getString("history_sent", "[]"));
+            synchronized (sentFiles) {
+                sentFiles.clear();
+                for (int i = 0; i < sentArray.length(); i++) {
+                    JSONObject item = sentArray.getJSONObject(i);
+                    sentFiles.add(new SentFile(item.optString("name"), item.optLong("size"),
+                            item.optString("targetName"), item.optLong("sentAt"),
+                            item.optBoolean("ok", true), item.optString("error")));
+                }
+            }
+        } catch (JSONException ignored) {
         }
     }
 
@@ -2222,7 +2584,7 @@ public class MainActivity extends Activity {
                 writeJsonFrame(out, json);
 
                 DataInputStream in = new DataInputStream(socket.getInputStream());
-                JSONObject ack = awaitAck(in, out, "ack");
+                JSONObject ack = awaitAck(in, out, "ack", socket);
                 boolean ok = ack.optBoolean("ok");
                 String error = ack.optString("error");
                 runOnUiThread(() -> {

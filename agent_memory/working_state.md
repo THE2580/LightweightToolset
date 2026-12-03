@@ -1,6 +1,6 @@
 # 当前现场
 
-- 2026-12-02：**电脑端局域网互传 UI 与交互已完整验收**；下一步手机端 UI。
+- 2026-12-02 晚：**开发暂停（用户关机）**。手机端 UI 第一版已提交（df40f9c）；手机端已同步电脑端这批改动（PIN 20 秒 + 倒计时、发送方读超时 25s、PIN 等待期断开探测、读取错误文案归一、文件历史接收/发送分段 + 长按删除 + 清空 + SharedPreferences 持久化），已编译并安装到 `10CEAL024A000JR`（APK 23:09），**等用户明天验证，改动未提交**。
 - 开发版运行中（`%TEMP%\lwt-dev`，端口 1420/53321）；安卓 release 已装 `10CEAL024A000JR`。正式版进程由用户管理，**不要动**。
 - 工作树只剩既有 `window_pinner.rs` 换行差异与 `.codex/`，不处理。
 
@@ -11,7 +11,7 @@
 
 # Git / Working Tree
 
-- 分支 `master`；最新提交 `182ac8b fix: friendly disconnect errors and detect PIN wait disconnects`；工作树仅剩 `window_pinner.rs` 换行差异与 `.codex/`。
+- 分支 `master`；最新提交 `df40f9c feat: rework Android LAN share UI layout with cards and dialogs`；工作树有 `MainActivity.java`（手机端同步改动，未提交）与 `window_pinner.rs` 换行差异、`.codex/`。
 
 # Active Files
 
@@ -30,5 +30,5 @@
 
 # Next Action
 
-1. 手机端 UI：整页布局 + 右上角历史/设置弹窗 + 底部操作行；PIN 同步 20 秒超时 + 倒计时。
-2. 之后按 `progress.md` 待办推进。
+1. 明天先验证手机端同步改动（PIN 倒计时/超时、慢慢输 PIN、断开提示、历史删除/清空/重启保留）。
+2. 验证通过后提交 `MainActivity.java` 与记忆更新。

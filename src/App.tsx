@@ -47,6 +47,7 @@ import {
   Pencil,
   PanelLeftClose,
   PanelLeftOpen,
+  KeyRound,
   Pin,
   Play,
   Plus,
@@ -3591,13 +3592,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               >
                 <header className="update-dialog-header">
                   <div className="update-dialog-icon">
-                    <Pin size={16} />
+                    <KeyRound size={16} />
                   </div>
                   <div>
-                    <h2>PIN 校验</h2>
-                    <p>
-                      {pinDialogDevice} 请求发送，需要输入对方 PIN（剩余 {pinCountdown} 秒）
-                    </p>
+                    <h2>PIN 校验（剩余 {pinCountdown} 秒）</h2>
+                    <p>{pinDialogDevice} 请求发送，需要输入对方 PIN</p>
                   </div>
                 </header>
                 <div className="lan-share-dialog-body">
