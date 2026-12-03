@@ -2,6 +2,11 @@ package com.the.lwt.lanshare;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.pm.PackageManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
@@ -222,7 +227,12 @@ public class MainActivity extends Activity {
         boundPeerId = prefs().getString("bound_peer", null);
         loadHistory();
         buildUi();
+        setupNotifications();
         handleShareIntent(getIntent());
+        if (getIntent() != null && getIntent().getBooleanExtra("open_latest", false)) {
+            getIntent().removeExtra("open_latest");
+            openLatestFile();
+        }
     }
 
     @Override
@@ -230,6 +240,10 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShareIntent(intent);
+        if (intent != null && intent.getBooleanExtra("open_latest", false)) {
+            intent.removeExtra("open_latest");
+            openLatestFile();
+        }
     }
 
     /** 处理系统分享进入的文本或文件。 */
@@ -1669,6 +1683,7 @@ public class MainActivity extends Activity {
         writeFileAck(out, "file_done", name, size, true, "");
         finishProgress("recv", name, size, done, true, null, startedAt);
         refreshUi();
+        notifyReceived("已接收 " + name + " · 来自 " + fromName);
         if (published != null) {
             openWithChooser(published, name);
         }
@@ -1738,8 +1753,49 @@ public class MainActivity extends Activity {
         }
         finishProgress("recv", files.length() + " 个文件", total, doneTotal, true, null, startedAt);
         refreshUi();
-        if (files.length() == 1 && lastPublished != null) {
+        notifyReceived("已接收 " + files.length() + " 个文件 · 来自 " + fromName);
+        if (lastPublished != null) {
             openWithChooser(lastPublished, lastName);
+        }
+    }
+
+    private static final String CHANNEL_ID = "lan_share";
+
+    private void setupNotifications() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "局域网互传", NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+    }
+
+    private void notifyReceived(String summary) {
+        try {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.putExtra("open_latest", true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new Notification.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("局域网互传")
+                    .setContentText(summary)
+                    .setContentIntent(pending)
+                    .setAutoCancel(true)
+                    .build();
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify((int) (System.currentTimeMillis() % 100000), notification);
+            }
+        } catch (Exception ignored) {
         }
     }
 

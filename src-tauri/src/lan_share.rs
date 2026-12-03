@@ -1259,9 +1259,13 @@ fn receive_file(
             }
             persist_history();
             finish_transfer(transfer, done);
+            crate::windows_notification::notify_lan_received(&format!(
+                "已接收 {} · 来自 {}",
+                name, frame.from_name
+            ));
             #[cfg(windows)]
             {
-                // 单文件接收完成后自动打开所在位置并选中。
+                // 接收完成后自动打开所在位置并选中。
                 let _ = open_folder_and_select(&target.to_string_lossy());
             }
             Ok(())
@@ -1989,13 +1993,16 @@ fn receive_batch(
         }
     }
     finish_transfer(transfer, done_total);
+    crate::windows_notification::notify_lan_received(&format!(
+        "已接收 {} 个文件 · 来自 {}",
+        files.len(),
+        frame.from_name
+    ));
     #[cfg(windows)]
     {
-        // 批次只有一个文件时，等价于单文件传输，接收完成后自动打开所在位置。
-        if files.len() == 1 {
-            if let Some(path) = &last_target {
-                let _ = open_folder_and_select(&path.to_string_lossy());
-            }
+        // 接收完成后自动打开最后收到的文件所在位置并选中。
+        if let Some(path) = &last_target {
+            let _ = open_folder_and_select(&path.to_string_lossy());
         }
     }
     Ok(())

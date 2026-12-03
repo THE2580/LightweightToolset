@@ -75,6 +75,28 @@ pub fn silent_start_body(hotkey: Option<&str>) -> String {
     }
 }
 
+/// 局域网互传：接收完成通知；点击通知打开最近收到的文件。
+pub fn notify_lan_received(summary: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let notification = notify_rust::Notification::new()
+            .app_id(app_id())
+            .summary("局域网互传")
+            .body(summary)
+            .auto_icon()
+            .show();
+        if let Ok(handle) = notification {
+            std::thread::spawn(move || {
+                let _ = handle.wait_for_action(|action| {
+                    if action == "default" {
+                        let _ = crate::lan_share::open_latest_received();
+                    }
+                });
+            });
+        }
+    }
+}
+
 pub fn notify_timer_finished(name: &str) {
     #[cfg(target_os = "windows")]
     {
