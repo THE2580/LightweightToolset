@@ -2608,6 +2608,8 @@ fn do_send_files(
         })
         .collect();
     let mut batch = batch_frame(&files, total);
+    batch.from = self_id.to_owned();
+    batch.from_name = self_name.to_owned();
     batch.pin_required = pin_required;
     let bytes = serde_json::to_vec(&batch).map_err(|error| format!("序列化失败: {error}"))?;
     write_frame(&mut stream, &bytes)?;
