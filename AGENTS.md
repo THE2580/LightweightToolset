@@ -2,7 +2,7 @@
 
 ## 项目目标
 
-LightweightToolset 是基于 Tauri 2 + Rust + React + TypeScript 的 Windows 轻量化桌面工具集：**定位为「几乎纯托盘工具」**——常态待在托盘后台工作，图形界面只是按需打开、用完即走的附属入口。固定主窗口尺寸、单实例、单托盘，工具编译期注册、可独立启用/停用，所有数据本地存储。现有工具：截图与贴图、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示、局域网互传（v0.9.0 起，与安卓 App 配套）。当前稳定版 `v0.9.0`。旧 Electron 版 LightweightWindowsToolset 只作迁移参考，新功能不回写。
+LightweightToolset 是基于 Tauri 2 + Rust + React + TypeScript 的 Windows 轻量化桌面工具集：**定位为「几乎纯托盘工具」**——常态待在托盘后台工作，图形界面只是按需打开、用完即走的附属入口。固定主窗口尺寸、单实例、单托盘，工具编译期注册、可独立启用/停用，所有数据本地存储。现有工具：截图与贴图、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示、局域网互传（v0.9.0 起；配套的安卓 App「LanShare」自 v0.9.1 起为独立产品、独立版本号与安装包名）。当前稳定版 `v0.9.1`。旧 Electron 版 LightweightWindowsToolset 只作迁移参考，新功能不回写。
 
 ## 技术栈
 
@@ -62,6 +62,10 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - 停用工具：`lan_share::stop()` 必须立即释放会话锁、在后台线程 join 线程，**不得在共享锁内阻塞等待**（否则接收中关闭工具会让界面无响应）。
 - 手机端后台保活：前台服务 + `WifiLock` + 请求忽略电池优化；vivo/OriginOS 还需用户手动允许「后台高耗电」，否则约 3 分钟后心跳线程被系统冻结（前台服务拦不住）。`excludeFromRecents` 让 App 不出现在最近任务；Activity 销毁时停止网络，避免旧线程绑定已销毁界面导致新界面读不到设备。
 - 手机端发送中：被点的按钮文案变「发送中…」，另一个保持原文案但同样置灰，发送结束恢复。
+- **手机端是独立产品**（v0.9.1 起）：包名固定 `com.the.lwt.lanshare`；版本号在 `android/app/build.gradle.kts` 的 `versionName`/`versionCode` 独立维护（从 `1.0.0` 起），**不跟随桌面端版本号**；发布资产名为 `LanShare_Android_<版本>.apk`。桌面端 0.9.x 与手机端 1.x 协议兼容，可互相传输。
+- 状态信息固定三行：`设备名称：…` / `设备PIN：…`（未设置显示 `--`）/ `设备IP：…`；电脑端 IP 列表用 ` / ` 连接。
+- 通知图标注意：应用图标用独立 `mipmap-*/ic_launcher.png`（普通 PNG 位图），**不要只提供 `mipmap-anydpi-v26` 自适应 XML**——vivo 等系统的通知会渲染失败回退默认图标。通知外观保持系统默认（标题由系统头部显示应用名，不要再自绘标题，否则重复）。vivo 图标主题服务（`com.vivo.simpleiconthemeres`）会缓存应用图标，图标异常时先重启手机验证，不要改布局绕。
+- Android 按钮阴影：按钮有 `elevation` 时，按钮行与父容器都要 `setClipChildren(false)` + `setClipToPadding(false)`，否则阴影被裁、下沿看起来被削平；只加 padding 无效。
 
 ## 代码风格
 
@@ -190,12 +194,12 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - 提交信息沿用 Conventional Commits：`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`，发布提交在末尾追加版本号（如 `fix: release startup initialization v0.4.4`）。
 - 提交前必须：`git status --short` 核对仅包含预期文件；`npm run build`；`cargo check`；涉及 Rust 逻辑时跑串行单测。
 - 版本规则：新增工具调整第一/二位版本号；缺陷修复或既有工具扩展调整第三位。
-- 发布 = 带注释 tag + GitHub Release + 安装包 SHA-256 记录，须用户明确授权；当前最新为 `v0.9.0`。
+- 发布 = 带注释 tag + GitHub Release + 安装包 SHA-256 记录，须用户明确授权；当前最新为 `v0.9.1`。
 - **发版时必须同步更新 README 与项目简介（固定动作，不是可选项）**：每次发版都要把对外说明更新到当版，不允许只发代码、文档滞后。
   1. **README**：版本号、功能列表（新增 / 变更 / 移除）、下载与安装说明；过期的截图、命令或描述一并修正。
   2. **项目简介**：GitHub 仓库 About 描述随版本与功能更新（`gh repo edit --description "..."`）。
   3. 二者与 tag/Release 同批确认；发版完成后核对仓库首页展示的是当版信息。
-- **Release 资产名必须用 ASCII 英文名（固定动作）**：统一为 `LightweightToolset_<版本>_x64-setup.exe`。本地构建产物由 `productName` 生成中文名属正常，**上传前复制成英文名副本**再上传；禁止直接上传中文文件名（实测会被截断成 `_0.6.x_x64-setup.exe`，0.6.2–0.6.4 已踩过并修正）。上传后必须用 `gh release view` 或 `gh api` 核对资产名完整，发现截断立即用 `gh api -X PATCH .../releases/assets/<id> -f name=...` 修正。README 的下载说明也必须引用英文资产名。
+- **Release 资产名必须用 ASCII 英文名（固定动作）**：桌面端 `LightweightToolset_<版本>_x64-setup.exe`；手机端是独立产品，用 `LanShare_Android_<版本>.apk`（手机端版本号独立于桌面端，见下）。本地构建产物由 `productName` 生成中文名属正常，**上传前复制成英文名副本**再上传；禁止直接上传中文文件名（实测会被截断成 `_0.6.x_x64-setup.exe`，0.6.2–0.6.4 已踩过并修正）。上传后必须用 `gh release view` 或 `gh api` 核对资产名完整，发现截断立即用 `gh api -X PATCH .../releases/assets/<id> -f name=...` 修正。README 的下载说明也必须引用英文资产名。
 - **发版前必须清理开发版痕迹（固定检查项，不是可选项）**：每次发布/推送正式版之前，删除开发版产生的全部数据与缓存，确认发布环境里没有开发版残留。
   1. 先结束仍在运行的开发版（`target/debug` 或 `%TEMP%\lwt-dev` 里的那份），不要动安装版进程。
   2. 若开发版设置过自定义存储目录，先读 `%APPDATA%\com.the.lightweight-toolset.dev\settings.json` 的 `storagePath`，一并清理。
