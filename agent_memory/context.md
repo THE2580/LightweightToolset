@@ -1,7 +1,7 @@
 # 项目背景
 
 - LightweightToolset 是旧版 LightweightWindowsToolset 的独立 Tauri 2 / Rust / React / TypeScript 路线；旧 Electron 项目只作稳定参考与迁移对照，新功能不回写旧项目。
-- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App：发现/文本/单多文件/文件夹/绑定设备/剪贴板同步/分类存储/清理/PIN 确认/文件历史/接收通知，支持 Wi-Fi、手机热点、USB 共享无网传输）功能与两端 UI 已完成，正在补手机端后台传输，尚未纳入发布，详见 `progress.md`。后续候选：快捷翻译、桌宠。
+- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App：发现/文本/文件/绑定设备/剪贴板同步/分类存储/清理/PIN 确认/文件历史/接收通知/后台保活，支持 Wi-Fi、手机热点、USB 共享无网传输）已于 **v0.9.0** 发布（电脑端安装包 + 安卓 APK 同 Release），详见 `progress.md`。后续候选：快捷翻译、桌宠。
 - 当前稳定发布为 `v0.8.4`，发布提交 `5c3986d`，仓库 `https://github.com/THE2580/LightweightToolset`；用户已于 2026-11-27 安装该版本并在日常体验（安装目录 `D:\轻量化工具集\`）。
 
 # 协作环境
@@ -61,6 +61,7 @@
 
 # 发布索引
 
+- `v0.9.0` / `ebe98be`：新增「局域网互传」（电脑端 ↔ 安卓自研 App，发现/文本/文件/绑定设备/剪贴板同步/分类存储/PIN/历史/通知/后台保活）；协议新增 `boundToYou`（双向绑定才免 PIN）；PIN 20 秒倒计时；移除发送文件夹；接收文本自动写剪贴板；历史批次合并与展开；手机端新增 App 图标、前台服务保活、不出现在最近任务。资产：`LightweightToolset_0.9.0_x64-setup.exe`（34,129,175 字节，SHA-256 `658a5a3999608237c18c3c206ce95f83430b509a98bd01ff9f2074e1ef7dab8c`）、`LightweightToolset_Android_0.9.0.apk`（63,400 字节，SHA-256 `afeaac251e6ea81f158f39a80b2d5eb33ecab2e7ac3825df2254ed28e2332cc3`），Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.9.0`。
 - `v0.8.4` / `5c3986d`：快捷键新增「触发类型」（组合键/单个 F1–F24 的全局热键 + 任意单键/鼠标侧键的键鼠监听，单按钮切换、跨类型冲突检测、键被占用友好提示）；工具启用不再被快捷键注册失败阻塞，非录制阶段不可用键用红色虚线边框标记；快捷键提示改为按键形态自动识别，支持鼠标侧键提示/录制，补齐 CapsLock/NumLock/ScrollLock/PrintScreen/Pause 与 OEM 符号键。安装包 `LightweightToolset_0.8.4_x64-setup.exe`（33,984,141 字节），SHA-256 `3e1968f7d92c74aca80cb587ee2daaa1955aa67070f8dc6d11d03af23e5b9762`，Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.8.4`。
 - `v0.8.3` / `86381f9`：提示窗自定义位置越界自动夹回工作区（完全不在屏幕则回落默认）；位置不再被“进入编辑”写死、旧值启动时迁移、位置「重置」清回默认、设置弹窗预取度量。安装包 `LightweightToolset_0.8.3_x64-setup.exe`（33,891,232 字节），SHA-256 `14fb2e62b40cdaefe09edf2f76fc5527a64ee6265d949a46eff8187d3780e784`，Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.8.3`。
 - `v0.8.2` / `b778fa4`：修复 v0.8.1 静默启动回归（运行时初始化从 `get_app_snapshot` 移到 `setup` 自行启动 + 幂等），静默启动即可用全部后台功能并正常发启动通知。安装包 `LightweightToolset_0.8.2_x64-setup.exe`（33,885,497 字节），SHA-256 `769ea8bab05ba22adc8da864d98f44fa4dfc86aca9ab75e29e0c040f255bc9dd`，Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.8.2`。

@@ -2,7 +2,7 @@
 
 ## 项目目标
 
-LightweightToolset 是基于 Tauri 2 + Rust + React + TypeScript 的 Windows 轻量化桌面工具集：**定位为「几乎纯托盘工具」**——常态待在托盘后台工作，图形界面只是按需打开、用完即走的附属入口。固定主窗口尺寸、单实例、单托盘，工具编译期注册、可独立启用/停用，所有数据本地存储。现有工具：截图与贴图、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。当前稳定版 `v0.8.4`。旧 Electron 版 LightweightWindowsToolset 只作迁移参考，新功能不回写。
+LightweightToolset 是基于 Tauri 2 + Rust + React + TypeScript 的 Windows 轻量化桌面工具集：**定位为「几乎纯托盘工具」**——常态待在托盘后台工作，图形界面只是按需打开、用完即走的附属入口。固定主窗口尺寸、单实例、单托盘，工具编译期注册、可独立启用/停用，所有数据本地存储。现有工具：截图与贴图、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。当前稳定版 `v0.9.0`。旧 Electron 版 LightweightWindowsToolset 只作迁移参考，新功能不回写。
 
 ## 技术栈
 
@@ -48,9 +48,20 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - `gradle.properties` 已开配置缓存（`org.gradle.configuration-cache=true`）：首次配置后连续构建约十几秒；改 build 脚本、`gradle.properties` 或 `keystore.properties` 后第一次会重新配置。
 - 本机已把 `android/` 加入 Windows Defender 排除项（实时扫描大量 dex/jar 会明显拖慢）；换机器要重新加。
 - 签名：从**不入库**的 `android/keystore.properties` 读取；文件缺失时 release 自动退回 debug 签名（仍可安装）。`keystore.jks`、`local.properties`、`build/`、`.gradle/` 均已忽略，不要把密钥或本机路径提交。
-- 协议两端必须同步：发现 `UDP 239.255.66.88:53320`（2 秒心跳、7 秒超时），传输 `TCP 53321`，帧格式为「4 字节大端长度 + 1 字节类型（0=控制/JSON、1=二进制数据）+ 载荷」；控制帧含 `text`/`ack`、`batch`/`batch_ack`、`file`/`file_ack`/`file_done`。单文件是批次特例；文件夹传输保留相对路径并落到接收目录的 `文件夹/` 下。改任一端都要同时改另一端，并跑 `cargo test --lib lan_share`。
+- 协议两端必须同步：发现 `UDP 239.255.66.88:53320`（2 秒心跳、7 秒超时），传输 `TCP 53321`，帧格式为「4 字节大端长度 + 1 字节类型（0=控制/JSON、1=二进制数据）+ 载荷」；控制帧含 `text`/`ack`、`batch`/`batch_ack`、`file`/`file_ack`/`file_done`。单文件是批次特例；v0.9.0 起不支持发送文件夹（接收端也不再有 `文件夹/` 分类目录，统一按后缀分类）。改任一端都要同时改另一端，并跑 `cargo test --lib lan_share`。
 - 接收目录分类：接收方按后缀落到 `图片`/`视频`/`音频`/`文档`/`压缩包`/`其他`；两端都有「清理临时文件」按钮删除失败的 `.part`。
 - 联调脚本：`android/tools/mock_peer.py`（发现对端模拟）、`android/tools/send_text.py`（文本对端模拟）。
+
+### 局域网互传约束（v0.9.0 起，改 `lan_share` 前必读）
+
+- 协议新增 `boundToYou`（发送方是否绑定接收方）：接收方只在**双方互绑**时免 PIN；旧版本缺该字段按未绑定处理（仍校验）。发送方 `pin_required` 只看自己 PIN 是否为空，不再看绑定。
+- PIN 等待 20 秒并在弹窗标题显示倒计时；发送方等待回执的读超时放宽到 25 秒；等待期间断开要立即结束弹窗并提示「对方已断开连接」。
+- **不支持发送文件夹**：电脑端只有「选择文件」，`collect_send_entries` 遇目录直接报错；接收端不再有 `文件夹/` 分类目录（统一按后缀分类）；历史不再记录文件夹。
+- 历史：电脑端接收/发送都按批次合并（`ReceivedFile.entries` / `SentFile.entries`，单文件 entries 为空），可展开明细；手机端同样存 entries 并持久化。
+- 收到的文本（非剪贴板同步来源）写入剪贴板并提示「收到 xxx 发送的文本，已复制到剪贴板」；接收完成后自动打开最后收到的文件（电脑端资源管理器定位、手机端 `ACTION_VIEW` + chooser），并发系统通知（点击打开最近）。
+- 停用工具：`lan_share::stop()` 必须立即释放会话锁、在后台线程 join 线程，**不得在共享锁内阻塞等待**（否则接收中关闭工具会让界面无响应）。
+- 手机端后台保活：前台服务 + `WifiLock` + 请求忽略电池优化；vivo/OriginOS 还需用户手动允许「后台高耗电」，否则约 3 分钟后心跳线程被系统冻结（前台服务拦不住）。`excludeFromRecents` 让 App 不出现在最近任务；Activity 销毁时停止网络，避免旧线程绑定已销毁界面导致新界面读不到设备。
+- 手机端发送中：被点的按钮文案变「发送中…」，另一个保持原文案但同样置灰，发送结束恢复。
 
 ## 代码风格
 
@@ -179,7 +190,7 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 - 提交信息沿用 Conventional Commits：`feat:`、`fix:`、`chore:`、`docs:`、`refactor:`，发布提交在末尾追加版本号（如 `fix: release startup initialization v0.4.4`）。
 - 提交前必须：`git status --short` 核对仅包含预期文件；`npm run build`；`cargo check`；涉及 Rust 逻辑时跑串行单测。
 - 版本规则：新增工具调整第一/二位版本号；缺陷修复或既有工具扩展调整第三位。
-- 发布 = 带注释 tag + GitHub Release + 安装包 SHA-256 记录，须用户明确授权；当前最新为 `v0.8.4`。
+- 发布 = 带注释 tag + GitHub Release + 安装包 SHA-256 记录，须用户明确授权；当前最新为 `v0.9.0`。
 - **发版时必须同步更新 README 与项目简介（固定动作，不是可选项）**：每次发版都要把对外说明更新到当版，不允许只发代码、文档滞后。
   1. **README**：版本号、功能列表（新增 / 变更 / 移除）、下载与安装说明；过期的截图、命令或描述一并修正。
   2. **项目简介**：GitHub 仓库 About 描述随版本与功能更新（`gh repo edit --description "..."`）。
