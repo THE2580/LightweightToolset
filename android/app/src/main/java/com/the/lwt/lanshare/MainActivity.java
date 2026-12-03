@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
     private String boundPeerId;
 
     private boolean resumed;
+    private boolean foreground;
     private ClipboardManager clipboardManager;
     private ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
     private String lastClipboardText = "";
@@ -301,6 +302,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        foreground = true;
         startDiscovery();
         if (pendingClipboardText != null) {
             if (applyClipboardText(pendingClipboardText)) {
@@ -315,6 +317,7 @@ public class MainActivity extends Activity {
         // 进入后台时保持发现与传输服务，让电脑端仍能看到本机并继续发送。
         // 真正退出（onDestroy）时才停止。
         resumed = false;
+        foreground = false;
         stopClipboardSync();
         super.onPause();
     }
@@ -1834,6 +1837,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void bringToFrontForPin(String deviceName) {
+        // 后台启动界面受系统限制，这里只用高优先级通知引导用户点回前台。
+        try {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pending = PendingIntent.getActivity(this, 1, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new Notification.Builder(this, CHANNEL_ID_HIGH)
+                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setContentTitle("需要输入 PIN")
+                    .setContentText(deviceName + " 请求发送，点击输入 PIN")
+                    .setContentIntent(pending)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setDefaults(Notification.DEFAULT_ALL)
+                    .setAutoCancel(true)
+                    .build();
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(2002, notification);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void notifyReceived(String summary) {
         try {
             Intent intent = new Intent(this, MainActivity.class);
@@ -2262,6 +2289,10 @@ public class MainActivity extends Activity {
     private boolean confirmPin(DataInputStream in, DataOutputStream out, JSONObject json,
                                Socket client) throws IOException {
         String deviceName = json.optString("fromName", "未知设备");
+        if (!foreground) {
+            // 后台收到 PIN 请求：尝试把界面拉到前台，并弹高优先级通知引导用户。
+            bringToFrontForPin(deviceName);
+        }
         int emptyCount = 0;
         while (true) {
             final String[] input = new String[1];
