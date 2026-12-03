@@ -9,7 +9,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -29,6 +32,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -414,16 +418,12 @@ public class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(40, 28, 40, 6);
 
-        TextView icon = new TextView(this);
-        icon.setText("⇄");
-        icon.setTextSize(20);
-        icon.setGravity(Gravity.CENTER);
-        icon.setTextColor(0xFF2B63E8);
+        ArrowIconView icon = new ArrowIconView(this);
         GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(0xFFEDF3FF);
-        iconBg.setCornerRadius(20);
+        iconBg.setColor(0xFFD6E3FF);
+        iconBg.setCornerRadius(dp(10));
         icon.setBackground(iconBg);
-        header.addView(icon, new LinearLayout.LayoutParams(72, 72));
+        header.addView(icon, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         TextView title = new TextView(this);
         title.setText("局域网互传");
@@ -433,10 +433,8 @@ public class MainActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        header.addView(iconButton("↺", () -> showHistoryDialog()));
-        TextView settingsButton = iconButton("⚙", () -> showSettingsDialog());
-        settingsButton.setPadding(28, 12, 24, 12);
-        header.addView(settingsButton);
+        header.addView(glyphButton(new HistoryGlyphView(this), this::showHistoryDialog));
+        header.addView(glyphButton(new SettingsGlyphView(this), this::showSettingsDialog));
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -466,7 +464,7 @@ public class MainActivity extends Activity {
         input.setBackground(inputBackground());
         input.setPadding(28, 24, 28, 24);
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 280);
+                LinearLayout.LayoutParams.MATCH_PARENT, 380);
         inputParams.topMargin = 24;
         column.addView(input, inputParams);
 
@@ -540,6 +538,137 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    private View glyphButton(View glyph, Runnable action) {
+        FrameLayout button = new FrameLayout(this);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, buttonColor(0xFFD6DCE6, true));
+        states.addState(new int[]{}, buttonColor(0xFFE8EBF0, true));
+        button.setBackground(states);
+        button.setElevation(dp(2));
+        FrameLayout.LayoutParams inner = new FrameLayout.LayoutParams(dp(20), dp(20));
+        inner.gravity = Gravity.CENTER;
+        button.addView(glyph, inner);
+        button.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(dp(32), dp(32));
+        outer.setMargins(dp(6), 0, 0, 0);
+        button.setLayoutParams(outer);
+        return button;
+    }
+
+    private static final class HistoryGlyphView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        HistoryGlyphView(Context context) {
+            super(context);
+            paint.setColor(0xFF202020);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float size = Math.min(getWidth(), getHeight());
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float radius = size * 0.33f;
+            paint.setStrokeWidth(size * 0.10f);
+            android.graphics.RectF oval = new android.graphics.RectF(
+                    cx - radius, cy - radius, cx + radius, cy + radius);
+            // 缺口在右上，顺时针画弧；箭头位于起点并指向圆弧前进方向（右下）。
+            canvas.drawArc(oval, 225f, -270f, false, paint);
+            float ax = cx + radius * 0.7071f;
+            float ay = cy - radius * 0.7071f;
+            float tx = -0.7071f;
+            float ty = -0.7071f;
+            float nx = 0.7071f;
+            float ny = -0.7071f;
+            float edge = size * 0.16f;
+            float tipX = ax + tx * edge;
+            float tipY = ay + ty * edge;
+            float wing1X = ax + nx * edge * 0.8f;
+            float wing1Y = ay + ny * edge * 0.8f;
+            float wing2X = ax - nx * edge * 0.8f;
+            float wing2Y = ay - ny * edge * 0.8f;
+            path.reset();
+            path.moveTo(wing1X, wing1Y);
+            path.lineTo(tipX, tipY);
+            path.lineTo(wing2X, wing2Y);
+            canvas.drawPath(path, paint);
+        }
+    }
+
+    private static final class SettingsGlyphView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        SettingsGlyphView(Context context) {
+            super(context);
+            paint.setColor(0xFF202020);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float size = Math.min(getWidth(), getHeight());
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float outer = size * 0.32f;
+            float inner = size * 0.13f;
+            paint.setStrokeWidth(size * 0.09f);
+            canvas.drawCircle(cx, cy, outer, paint);
+            canvas.save();
+            canvas.translate(cx, cy);
+            for (int i = 0; i < 8; i++) {
+                canvas.rotate(45f);
+                canvas.drawLine(0, -outer, 0, -outer - size * 0.12f, paint);
+            }
+            canvas.restore();
+            canvas.drawCircle(cx, cy, inner, paint);
+        }
+    }
+
+    private static final class ArrowIconView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        ArrowIconView(Context context) {
+            super(context);
+            paint.setColor(0xFF1E4FD0);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int width = getWidth();
+            int height = getHeight();
+            float size = Math.min(width, height);
+            float left = size * 0.28f;
+            float right = width - left;
+            float upper = height * 0.42f;
+            float lower = height * 0.58f;
+            float head = size * 0.12f;
+            paint.setStrokeWidth(size * 0.07f);
+
+            canvas.drawLine(left, upper, right, upper, paint);
+            path.reset();
+            path.moveTo(right - head, upper - head);
+            path.lineTo(right, upper);
+            path.lineTo(right - head, upper + head);
+            canvas.drawPath(path, paint);
+
+            canvas.drawLine(right, lower, left, lower, paint);
+            path.reset();
+            path.moveTo(left + head, lower - head);
+            path.lineTo(left, lower);
+            path.lineTo(left + head, lower + head);
+            canvas.drawPath(path, paint);
+        }
+    }
+
     private Button actionButton(String text, boolean primary) {
         Button button = new Button(this);
         button.setText(text);
@@ -565,7 +694,7 @@ public class MainActivity extends Activity {
     private GradientDrawable buttonColor(int color, boolean outlined) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
-        bg.setCornerRadius(dp(4));
+        bg.setCornerRadius(dp(8));
         if (outlined) {
             bg.setStroke(2, 0xFFE2E6ED);
         }
@@ -1679,13 +1808,55 @@ public class MainActivity extends Activity {
     }
 
     private void promptPin() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(4), dp(24), 0);
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setText(prefs().getString("pin", ""));
+        input.setHint("未设置");
+        container.addView(input);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(24), dp(20), dp(24), dp(4));
+
+        LinearLayout iconCard = new LinearLayout(this);
+        iconCard.setOrientation(LinearLayout.VERTICAL);
+        iconCard.setGravity(Gravity.CENTER);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0xFFEDF3FF);
+        iconBg.setCornerRadius(dp(12));
+        iconCard.setBackground(iconBg);
+        TextView iconText = new TextView(this);
+        iconText.setText("🔑");
+        iconText.setTextSize(17);
+        iconText.setIncludeFontPadding(false);
+        iconText.setGravity(Gravity.CENTER);
+        iconCard.addView(iconText);
+        titleRow.addView(iconCard, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout textColumn = new LinearLayout(this);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView titleText = new TextView(this);
+        titleText.setText("设置本机 PIN");
+        titleText.setTextSize(17);
+        titleText.setTextColor(0xFF202020);
+        textColumn.addView(titleText);
+        TextView subText = new TextView(this);
+        subText.setText("留空表示不启用接收确认；未绑定设备给你发送时需要输入你的 PIN。");
+        subText.setTextSize(13);
+        subText.setTextColor(0xFF77808F);
+        textColumn.addView(subText);
+        LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        columnParams.leftMargin = dp(16);
+        titleRow.addView(textColumn, columnParams);
+
         new AlertDialog.Builder(this)
-                .setTitle("设置本机 PIN")
-                .setMessage("留空表示不启用接收确认；未绑定设备给你发送时需要输入你的 PIN。")
-                .setView(input)
+                .setCustomTitle(titleRow)
+                .setView(container)
                 .setPositiveButton("保存", (dialog, which) -> {
                     prefs().edit().putString("pin", input.getText().toString().trim()).apply();
                     toast("PIN 已保存");
