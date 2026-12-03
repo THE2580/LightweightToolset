@@ -2523,6 +2523,7 @@ type LanShareSnapshot = {
 type LanShareEvent = {
   kind: string;
   fromName?: string;
+  files?: string[];
   active?: boolean;
   direction?: string;
   fileName?: string;
@@ -2576,6 +2577,7 @@ type LanReceivedFile = {
   size: number;
   fromName: string;
   receivedAtMs: number;
+  entries?: Array<{ name: string; size: number; isDir?: boolean; top?: boolean }>;
 };
 
 function formatBytes(bytes: number): string {
@@ -2619,6 +2621,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [historyTab, setHistoryTab] = useState<"received" | "sent">("received");
   const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
   const [expandedSentId, setExpandedSentId] = useState<string | null>(null);
+  const [expandedReceivedKey, setExpandedReceivedKey] = useState<string | null>(null);
   const [showTransferBar, setShowTransferBar] = useState(false);
   const transferHideTimer = useRef<number | null>(null);
   const [pendingDialog, setPendingDialog] = useState(false);
@@ -2886,6 +2889,11 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listen<LanShareEvent>("lan-share-event", ({ payload }) => {
+      if (payload.kind === "skipped") {
+        const files = Array.isArray(payload.files) ? payload.files : [];
+        pushAppToast(`已跳过 ${files.length} 个无法读取的文件：${files.slice(0, 3).join("、")}${files.length > 3 ? "…" : ""}`);
+        return;
+      }
       if (payload.kind === "text") {
         pushAppToast(`收到 ${payload.fromName ?? "对方"} 发送的文本，已复制到剪贴板`);
         return;
@@ -2980,18 +2988,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       addPaths(Array.isArray(picked) ? picked : [picked]);
     } catch (error) {
       pushAppToast(`选择文件失败：${String(error)}`);
-    }
-  };
-
-  const chooseFolder = async () => {
-    try {
-      const picked = await open({ directory: true, multiple: false, title: "选择要发送的文件夹" });
-      if (!picked || Array.isArray(picked)) {
-        return;
-      }
-      addPaths([picked]);
-    } catch (error) {
-      pushAppToast(`选择文件夹失败：${String(error)}`);
     }
   };
 
@@ -3273,9 +3269,6 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               <button onClick={() => void chooseFiles()} type="button">
                 选择文件…
               </button>
-              <button onClick={() => void chooseFolder()} type="button">
-                选择文件夹…
-              </button>
               <button onClick={() => setPendingDialog(true)} type="button">
                 待发送列表（{pendingPaths.length}）
               </button>
@@ -3410,6 +3403,9 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                           .reverse()
                           .map((file) => {
                             const key = receivedKey(file);
+                            const entries = file.entries ?? [];
+                            const expandable = entries.length > 1;
+                            const expanded = expandable && expandedReceivedKey === key;
                             return (
                               <li
                                 className="lan-share-history-item"
@@ -3424,8 +3420,31 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                 />
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                   <div style={{ alignItems: "center", display: "flex", gap: 6, fontWeight: 600 }}>
-                                    {fileIconFor(file.name)}
-                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file.name}</span>
+                                    {expandable ? <FolderOpen size={13} /> : fileIconFor(file.name)}
+                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                      {expandable ? `${entries.length} 个文件` : file.name}
+                                    </span>
+                                    {expandable ? (
+                                      <button
+                                        aria-label={expanded ? "收起明细" : "展开明细"}
+                                        onClick={() => setExpandedReceivedKey(expanded ? null : key)}
+                                        style={{
+                                          background: "transparent",
+                                          border: 0,
+                                          color: "var(--muted-text)",
+                                          cursor: "pointer",
+                                          display: "grid",
+                                          padding: 0,
+                                          placeItems: "center",
+                                        }}
+                                        type="button"
+                                      >
+                                        <ChevronRight
+                                          size={13}
+                                          style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform 140ms ease" }}
+                                        />
+                                      </button>
+                                    ) : null}
                                     <button
                                       aria-label="打开所在位置"
                                       className="lan-share-open-button"
@@ -3440,6 +3459,22 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                                     {formatBytes(file.size)} · 来自 {file.fromName || "未知设备"} ·{" "}
                                     {new Date(file.receivedAtMs).toLocaleString()}
                                   </div>
+                                  {expanded ? (
+                                    <ul style={{ listStyle: "none", margin: "6px 0 0", padding: 0 }}>
+                                      {entries.map((entry, index) => (
+                                        <li
+                                          key={`${key}-${index}`}
+                                          style={{ alignItems: "center", color: "var(--text)", display: "flex", fontSize: 11, gap: 6, padding: "3px 0 3px 18px" }}
+                                        >
+                                          {entry.isDir ? <FolderOpen size={12} /> : fileIconFor(entry.name)}
+                                          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                            {entry.name.split(/[\\/]/).pop()}
+                                          </span>
+                                          <span style={{ color: "var(--muted-text)" }}>{formatBytes(entry.size)}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : null}
                                 </div>
                               </li>
                             );

@@ -133,6 +133,9 @@ pub struct ReceivedFile {
     pub size: u64,
     pub from_name: String,
     pub received_at_ms: u128,
+    /// 批次明细（单文件时为空）。
+    #[serde(default)]
+    pub entries: Vec<SentEntry>,
 }
 
 /// 本机发出的记录（文本或文件），用于「发送历史」。
@@ -1265,6 +1268,7 @@ fn receive_file(
                     size: done,
                     from_name: frame.from_name.clone(),
                     received_at_ms: now_ms(),
+                    entries: Vec::new(),
                 });
                 if list.len() > RECEIVED_LIMIT {
                     let drop_count = list.len() - RECEIVED_LIMIT;
@@ -1895,6 +1899,8 @@ fn receive_batch(
 
     let mut done_total = 0u64;
     let mut last_target: Option<std::path::PathBuf> = None;
+    let mut last_display_name = String::new();
+    let mut received_entries: Vec<SentEntry> = Vec::new();
     for (index, expected) in files.iter().enumerate() {
         let payload = read_frame(&mut stream)?;
         let file_frame = serde_json::from_slice::<Frame>(&payload)
@@ -1924,18 +1930,10 @@ fn receive_batch(
                 return Err("非法文件路径".to_owned());
             }
         };
-        // 文件夹传输（相对路径带目录）统一落到「文件夹」下；单文件按后缀分类。
-        let is_folder = rel_raw.contains('/') || rel_raw.contains('\\');
-        let base = if is_folder {
-            received_dir.join("文件夹")
-        } else {
-            received_dir.join(category_dir(&rel_raw))
-        };
+        // 接收文件统一按后缀分类（不再有「文件夹」分类目录）。
+        let base = received_dir.join(category_dir(&display_name));
         let _ = std::fs::create_dir_all(&base);
-        let target = unique_relative_path(&base, &relative);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| format!("创建目录失败: {error}"))?;
-        }
+        let target = unique_path(&base, &display_name);
         let temp = target.with_extension("part");
         let accept = file_result_frame("file_ack", &display_name, size, true, "");
         let bytes = serde_json::to_vec(&accept).map_err(|error| error.to_string())?;
@@ -1981,19 +1979,40 @@ fn receive_batch(
         }
         std::fs::rename(&temp, &target).map_err(|error| format!("保存文件失败: {error}"))?;
         last_target = Some(target.clone());
+        last_display_name = display_name.clone();
+        received_entries.push(SentEntry {
+            name: display_name.clone(),
+            size,
+            is_dir: false,
+            top: true,
+        });
 
         let done = file_result_frame("file_done", &display_name, size, true, "");
         let bytes = serde_json::to_vec(&done).map_err(|error| error.to_string())?;
         write_frame(&mut stream, &bytes)?;
+    }
 
+    if let Some(target) = &last_target {
         if let Ok(mut list) = received.lock() {
-            list.push(ReceivedFile {
-                name: display_name,
-                path: target.to_string_lossy().to_string(),
-                size,
-                from_name: frame.from_name.clone(),
-                received_at_ms: now_ms(),
-            });
+            if files.len() == 1 {
+                list.push(ReceivedFile {
+                    name: last_display_name.clone(),
+                    path: target.to_string_lossy().to_string(),
+                    size: total,
+                    from_name: frame.from_name.clone(),
+                    received_at_ms: now_ms(),
+                    entries: Vec::new(),
+                });
+            } else {
+                list.push(ReceivedFile {
+                    name: format!("{} 个文件", received_entries.len()),
+                    path: target.to_string_lossy().to_string(),
+                    size: total,
+                    from_name: frame.from_name.clone(),
+                    received_at_ms: now_ms(),
+                    entries: received_entries.clone(),
+                });
+            }
             if list.len() > RECEIVED_LIMIT {
                 let drop_count = list.len() - RECEIVED_LIMIT;
                 list.drain(0..drop_count);
@@ -2397,19 +2416,7 @@ fn collect_send_entries(paths: &[String]) -> Result<Vec<SendEntry>, String> {
     for raw in paths {
         let path = std::path::PathBuf::from(raw);
         if path.is_dir() {
-            let base = path
-                .file_name()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| "folder".to_owned());
-            let dir_size = dir_total_size(&path);
-            entries.push(SendEntry {
-                abs_path: path.clone(),
-                rel_path: base.clone(),
-                size: dir_size,
-                top: true,
-                is_dir: true,
-            });
-            collect_dir_entries(&path, &base, &mut entries)?;
+            return Err("不支持发送文件夹，请选择文件".to_owned());
         } else if path.is_file() {
             let size = std::fs::metadata(&path)
                 .map_err(|error| format!("读取文件失败: {error}"))?
@@ -2640,12 +2647,25 @@ fn do_send_files(
     pin_required: bool,
     bound_to_you: bool,
 ) -> Result<(), String> {
-    let total: u64 = entries.iter().map(|entry| entry.size).sum();
+    // 发送前预检查文件可读性：无法打开的文件跳过，其余照常发送。
+    let mut sendable: Vec<&SendEntry> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for entry in entries {
+        if std::fs::File::open(&entry.abs_path).is_ok() {
+            sendable.push(entry);
+        } else {
+            skipped.push(entry.rel_path.clone());
+        }
+    }
+    if sendable.is_empty() {
+        return Err("所有文件都无法读取（可能被占用或没有权限）".to_owned());
+    }
+    let total: u64 = sendable.iter().map(|entry| entry.size).sum();
     let mut stream = connect_with_local_source(address)?;
     let _ = stream.set_read_timeout(Some(FILE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(FILE_TIMEOUT));
 
-    let files: Vec<BatchFile> = entries
+    let files: Vec<BatchFile> = sendable
         .iter()
         .map(|entry| BatchFile {
             rel_path: entry.rel_path.clone(),
@@ -2670,7 +2690,7 @@ fn do_send_files(
     }
 
     let mut done_total = 0u64;
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in sendable.iter().enumerate() {
         if let Ok(mut slot) = transfer.lock() {
             if let Some(state) = slot.as_mut() {
                 state.current_file = entry.rel_path.clone();
@@ -2728,11 +2748,14 @@ fn do_send_files(
 
     if let Ok(mut slot) = transfer.lock() {
         if let Some(state) = slot.as_mut() {
-            state.files_done = entries.len();
+            state.files_done = sendable.len();
             state.current_file = String::new();
         }
     }
     finish_transfer(transfer, done_total);
+    if !skipped.is_empty() {
+        emit_event(serde_json::json!({ "kind": "skipped", "files": skipped }));
+    }
     Ok(())
 }
 
