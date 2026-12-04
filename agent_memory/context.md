@@ -1,8 +1,8 @@
 # 项目背景
 
 - LightweightToolset 是旧版 LightweightWindowsToolset 的独立 Tauri 2 / Rust / React / TypeScript 路线；旧 Electron 项目只作稳定参考与迁移对照，新功能不回写旧项目。
-- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App：发现/文本/文件/绑定设备/剪贴板同步/分类存储/清理/PIN 确认/文件历史/接收通知/后台保活，支持 Wi-Fi、手机热点、USB 共享无网传输）：桌面端 **v0.9.1**、手机端作为独立 App **LanShare 1.0.0**（包名 `com.the.lwt.lanshare`，版本号独立演进），详见 `progress.md`。后续候选：快捷翻译、桌宠。
-- 当前稳定发布为 `v0.9.1`（2026-12-03，局域网互传打磨；手机端独立 App 1.0.0 同批发布），发布提交 `659ec0a`，仓库 `https://github.com/THE2580/LightweightToolset`；用户日常使用安装版（安装目录 `D:\轻量化工具集\`）。
+- 已实现工具：截图与贴图（原生覆盖层 + 贴图窗口 + 标注 + 本地 OCR 文本选择，行为参照 `docs/pixpin-clone-analysis.md`）、剪贴板、软件使用统计、按键使用统计、计时器、窗口置顶、快捷键提示。**局域网互传**（Windows ↔ 安卓自研 App：发现/文本/文件/绑定设备/剪贴板同步/分类存储/清理/PIN 确认/文件历史/接收通知/后台保活，支持 Wi-Fi、手机热点、USB 共享无网传输）：桌面端 **v0.9.2**（含截图快捷互传联动）、手机端作为独立 App **LanShare 1.0.0**（包名 `com.the.lwt.lanshare`，版本号独立演进），详见 `progress.md`。后续候选：快捷翻译、桌宠。
+- 当前稳定发布为 `v0.9.2`（2026-12-04，截图快捷互传；手机端独立 App 1.0.0 沿用），发布提交 `e3f7053`，仓库 `https://github.com/THE2580/LightweightToolset`；用户日常使用安装版（安装目录 `D:\轻量化工具集\`）。
 
 # 协作环境
 
@@ -61,6 +61,7 @@
 
 # 发布索引
 
+- `v0.9.2` / `e3f7053`：新增「截图快捷互传」——互传设置三档（关闭/自动发送/每次询问）；仅 **Ctrl+S 快捷保存** 与 **贴图右键“发送到绑定设备”** 触发（手动选目录保存不触发）；自动直接发送，询问弹无焦点浮窗卡片（浅蓝、滑入/淡出、点击发送、8 秒关闭）；贴图菜单按运行/绑定/在线置灰；成功通知「局域网互传 / 截图保存并发送到 xxx」，失败提示统一人话（设备无响应等）；互传页面删除技术错误行、Toast 同步简化。资产：`LightweightToolset_0.9.2_x64-setup.exe`（34,138,356 字节，SHA-256 `24333b74ff08cff1a9a5749bf480a46453bd81dbea0251c142e22e310a12dd3d`），Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.9.2`。
 - `v0.9.1` / `659ec0a`：局域网互传体验打磨（状态信息三行「设备名称/设备PIN/设备IP」；电脑端四按钮一行、手机端两行 2×2；「打开最近」移到设置页；应用图标改普通 PNG 位图修复 vivo 通知图标；通知恢复系统默认外观；按钮阴影允许溢出绘制）。手机端从本版起作为独立 App **LanShare 1.0.0**（包名仍 `com.the.lwt.lanshare`，版本号独立）。资产：`LightweightToolset_0.9.1_x64-setup.exe`（34,109,065 字节，SHA-256 `9085dc85b944112b37d1d138785923fce68ad3436d2026957c6d14aec3912178`）、`LanShare_Android_1.0.0.apk`（63,300 字节，SHA-256 `f892c9ef03bf38e3675f8dcd82e9975258d5f49fc374fdc23cd9348ff374cb92`），Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.9.1`。
 - `v0.9.0` / `ebe98be`：新增「局域网互传」（电脑端 ↔ 安卓自研 App，发现/文本/文件/绑定设备/剪贴板同步/分类存储/PIN/历史/通知/后台保活）；协议新增 `boundToYou`（双向绑定才免 PIN）；PIN 20 秒倒计时；移除发送文件夹；接收文本自动写剪贴板；历史批次合并与展开；手机端新增 App 图标、前台服务保活、不出现在最近任务。资产：`LightweightToolset_0.9.0_x64-setup.exe`（34,129,175 字节，SHA-256 `658a5a3999608237c18c3c206ce95f83430b509a98bd01ff9f2074e1ef7dab8c`）、`LightweightToolset_Android_0.9.0.apk`（63,400 字节，SHA-256 `afeaac251e6ea81f158f39a80b2d5eb33ecab2e7ac3825df2254ed28e2332cc3`），Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.9.0`。
 - `v0.8.4` / `5c3986d`：快捷键新增「触发类型」（组合键/单个 F1–F24 的全局热键 + 任意单键/鼠标侧键的键鼠监听，单按钮切换、跨类型冲突检测、键被占用友好提示）；工具启用不再被快捷键注册失败阻塞，非录制阶段不可用键用红色虚线边框标记；快捷键提示改为按键形态自动识别，支持鼠标侧键提示/录制，补齐 CapsLock/NumLock/ScrollLock/PrintScreen/Pause 与 OEM 符号键。安装包 `LightweightToolset_0.8.4_x64-setup.exe`（33,984,141 字节），SHA-256 `3e1968f7d92c74aca80cb587ee2daaa1955aa67070f8dc6d11d03af23e5b9762`，Release `https://github.com/THE2580/LightweightToolset/releases/tag/v0.8.4`。

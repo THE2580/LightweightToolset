@@ -8,6 +8,12 @@
 
 - **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
 
+- **Win32 `COLORREF` 是 0x00BBGGRR（BGR 顺序），不是 RGB（2026-12-04 踩过）**：截图询问浮窗里按 `#5B8EF7` 写成 `COLORREF(0x005B8EF7)`，渲染出来是橙色；正确写法 `0x00F78E5B`。任何 `CreateSolidBrush/CreatePen/SetTextColor` 的颜色都要按 BGR 拼。
+
+- **Windows 通知点击/按钮回调收不到（2026-12-04 实测）**：`notify-rust` 的 `wait_for_action` 在点击通知主体或按钮时只返回 `__closed`（Dismissed），也没有唤起应用——原因是应用未注册 COM 激活器（`INotificationActivationCallback`），Windows 不把 toast 激活路由给进程。结论：需要“点击即执行”的场景不要依赖系统通知，改用应用内**无焦点浮窗**（`WS_EX_NOACTIVATE | WS_EX_LAYERED` + `SetLayeredWindowAttributes` 淡入淡出，点击卡片直接执行）。
+
+- **异步发送失败在调用点拿不到（2026-12-04 修复）**：`send_files` 同步返回 Ok（发送线程异步），截图联动的失败提示要在发送线程的失败路径（`set_transfer_error`）里做；用一个全局「待提示设备」标记，成功结束（`finish_transfer` 后）发成功通知、失败时发失败通知，避免同步返回误判。
+
 - **vivo 通知图标显示成默认机器人：根因是系统图标主题服务，不是应用代码（2026-12-03 排查结论）**：通知左侧大图一直是紫格栅机器人，`dumpsys notification` 显示我们已正确设置 `smallIcon`（应用资源）与 `largeIcon`（位图），`aapt2 dump badging` 也确认 manifest 图标指向 PNG；最终发现是 vivo 的图标主题服务（`com.vivo.simpleiconthemeres`）缓存了应用图标占位，**重启手机后恢复正常**。经验：① 应用图标优先用 PNG 位图，不要只给 `mipmap-anydpi-v26` 自适应 XML（部分系统通知渲染会失败回退默认）；② 排查通知图标先 `dumpsys notification` 看实际 `icon`/`largeIcon`，再怀疑系统主题服务，不要盲目改布局。
 
 - **不要用自定义通知布局去“修”图标问题（2026-12-03 踩过）**：为解决机器人图标改成 `DecoratedCustomViewStyle` + RemoteViews 后，系统通知头部仍显示应用名，导致标题重复；且自绘图标会与系统大图重复。结论：系统默认通知外观最稳，图标问题从应用图标资源与系统缓存侧解决；自定义布局只在确有必要时用，并注意去掉标题行。
