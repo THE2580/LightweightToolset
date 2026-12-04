@@ -3719,7 +3719,14 @@ unsafe fn handle_menu(hwnd: HWND, state: &mut PinState, command: usize) {
         MENU_SEND_BOUND => {
             match send_to_bound_device(state) {
                 Ok(()) => show_hint(hwnd, state, "已发送到绑定设备"),
-                Err(error) => show_hint(hwnd, state, &format!("发送失败：{error}")),
+                Err(error) => show_hint(
+                    hwnd,
+                    state,
+                    &format!(
+                        "发送失败：{}",
+                        crate::windows_notification::friendly_share_error(&error)
+                    ),
+                ),
             }
         }
         MENU_ANNOTATE => {

@@ -3649,7 +3649,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
             <span style={{ color: "#666", fontSize: 12 }}>截图快捷互传</span>
             <span
               aria-label="截图快捷互传说明"
-              title="开启后，截图保存成功时若已绑定设备且在线：自动发送，或发系统通知（点击通知发送）。"
+              title="开启后，截图保存成功时若已绑定设备且在线：自动发送，或弹出浮窗卡片（点击卡片发送）。"
               style={{
                 alignItems: "center",
                 background: "var(--primary-soft)",

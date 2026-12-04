@@ -103,8 +103,8 @@ pub fn notify_screenshot_share_success(device_name: &str) {
     {
         let _ = notify_rust::Notification::new()
             .app_id(app_id())
-            .summary("截图已发送")
-            .body(&format!("已发送到 {device_name}"))
+            .summary("局域网互传")
+            .body(&format!("截图保存并发送到 {device_name}"))
             .auto_icon()
             .show();
     }
@@ -125,7 +125,7 @@ pub fn notify_screenshot_share_failed(device_name: &str, error: &str) {
 }
 
 /// 把底层错误归类成一句人话，通知里不展示错误码与 IP 列表。
-fn friendly_share_error(error: &str) -> String {
+pub(crate) fn friendly_share_error(error: &str) -> String {
     if error.contains("截图未发送") {
         return error.to_owned();
     }
