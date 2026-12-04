@@ -2095,9 +2095,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if state.phase == Phase::Annotating {
                             if let Some(selection) = state.selection {
                                 let dir = state.quick_dir.clone();
-                                if save_current(state, &dir).is_ok() {
+                                if let Ok(path) = save_current(state, &dir) {
                                     state.result = Some(selection);
                                     state.saved = true;
+                                    crate::lan_share::on_screenshot_saved(
+                                        &path.to_string_lossy(),
+                                    );
                                     return true;
                                 }
                             }

@@ -97,6 +97,32 @@ pub fn notify_lan_received(summary: &str) {
     }
 }
 
+/// 截图快捷互传发送成功通知。
+pub fn notify_screenshot_share_success(device_name: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = notify_rust::Notification::new()
+            .app_id(app_id())
+            .summary("截图已发送")
+            .body(&format!("已发送到 {device_name}"))
+            .auto_icon()
+            .show();
+    }
+}
+
+/// 截图快捷互传失败提示（主窗口可能不在前台，用系统通知）。
+pub fn notify_screenshot_share_failed(device_name: &str, error: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = notify_rust::Notification::new()
+            .app_id(app_id())
+            .summary("截图发送失败")
+            .body(&format!("发送到 {device_name} 失败：{error}"))
+            .auto_icon()
+            .show();
+    }
+}
+
 pub fn notify_timer_finished(name: &str) {
     #[cfg(target_os = "windows")]
     {

@@ -2517,6 +2517,7 @@ type LanShareSnapshot = {
   receivedDir: string;
   pendingPin: { deviceId: string; deviceName: string } | null;
   lastPinResult: string | null;
+  screenshotShareMode: "off" | "auto" | "ask";
   error: string | null;
 };
 
@@ -2622,6 +2623,8 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
   const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
   const [expandedSentId, setExpandedSentId] = useState<string | null>(null);
   const [expandedReceivedKey, setExpandedReceivedKey] = useState<string | null>(null);
+  // 截图快捷互传：本地乐观更新，避免等快照轮询导致文字高亮延迟。
+  const [screenshotShareMode, setScreenshotShareModeLocal] = useState<"off" | "auto" | "ask">("off");
   const [showTransferBar, setShowTransferBar] = useState(false);
   const transferHideTimer = useRef<number | null>(null);
   const [pendingDialog, setPendingDialog] = useState(false);
@@ -3064,6 +3067,27 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       pushAppToast(`设置失败：${String(error)}`);
     }
   };
+
+  const setScreenshotShareMode = async (mode: "off" | "auto" | "ask") => {
+    setScreenshotShareModeLocal(mode);
+    try {
+      await invoke("lan_share_set_screenshot_share_mode", { mode });
+      pushAppToast(
+        mode === "off"
+          ? "截图快捷互传已关闭"
+          : mode === "auto"
+            ? "截图保存后将自动发送到绑定设备"
+            : "截图保存后将通知询问是否发送",
+      );
+    } catch (error) {
+      setScreenshotShareModeLocal(snapshot?.screenshotShareMode ?? "off");
+      pushAppToast(`设置失败：${String(error)}`);
+    }
+  };
+
+  useEffect(() => {
+    setScreenshotShareModeLocal(snapshot?.screenshotShareMode ?? "off");
+  }, [snapshot?.screenshotShareMode]);
 
   const cleanTempFiles = async () => {
     try {
@@ -3598,6 +3622,40 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
               自动同步剪贴板（仅对绑定设备，手机需在前台）
             </span>
           </label>
+
+          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, margin: "-4px 0 -10px" }}>
+            <span style={{ color: "#666", fontSize: 12 }}>截图快捷互传</span>
+            <span
+              aria-label="截图快捷互传说明"
+              title="开启后，截图保存成功时若已绑定设备且在线：自动发送，或发系统通知（点击通知发送）。"
+              style={{
+                alignItems: "center",
+                background: "var(--primary-soft)",
+                border: "1px solid color-mix(in srgb, var(--primary) 45%, transparent)",
+                borderRadius: "50%",
+                color: "var(--primary)",
+                cursor: "help",
+                display: "inline-flex",
+                fontSize: 10,
+                fontWeight: 700,
+                height: 16,
+                justifyContent: "center",
+                width: 16,
+              }}
+            >
+              !
+            </span>
+            <SegmentedControl
+              ariaLabel="截图快捷互传"
+              onChange={(value) => void setScreenshotShareMode(value)}
+              options={[
+                { value: "off" as const, label: "关闭" },
+                { value: "auto" as const, label: "自动发送" },
+                { value: "ask" as const, label: "每次询问" },
+              ]}
+              value={screenshotShareMode}
+            />
+          </div>
 
 <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 8 }}>
             <span style={{ color: "#666", fontSize: 12 }}>本机 PIN</span>

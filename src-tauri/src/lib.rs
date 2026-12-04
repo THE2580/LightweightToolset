@@ -6,6 +6,7 @@ mod input_monitor;
 mod key_usage;
 mod lan_share;
 mod native_tip;
+mod screenshot_share_tip;
 mod screenshot;
 mod settings;
 mod shortcut_tip;
@@ -560,6 +561,12 @@ fn lan_share_set_device_note(device_id: String, note: String) -> Result<(), Stri
 #[tauri::command]
 fn lan_share_set_pin(pin: String) -> Result<(), String> {
     lan_share::set_pin(pin)
+}
+
+/// 局域网互传：设置截图快捷互传方式（off / auto / ask）。
+#[tauri::command]
+fn lan_share_set_screenshot_share_mode(mode: String) -> Result<(), String> {
+    lan_share::set_screenshot_share_mode(mode)
 }
 
 /// 局域网互传：提交接收方输入的对方 PIN。
@@ -2243,6 +2250,7 @@ pub fn run() {
             lan_share_open_latest_received,
             lan_share_set_device_note,
             lan_share_set_pin,
+            lan_share_set_screenshot_share_mode,
             lan_share_submit_pin,
             lan_share_reject_pin,
             lan_share_clear_inbox,

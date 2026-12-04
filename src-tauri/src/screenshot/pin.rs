@@ -212,6 +212,7 @@ const MENU_FLIP_V: usize = 13;
 const MENU_RESET_PROCESS: usize = 14;
 const MENU_COPY_IMAGE: usize = 20;
 const MENU_SAVE_AS: usize = 21;
+const MENU_SEND_BOUND: usize = 22;
 const MENU_ANNOTATE: usize = 30;
 const MENU_HIDE_ANNOTATION: usize = 31;
 const MENU_SHADOW: usize = 40;
@@ -3550,6 +3551,16 @@ unsafe fn show_menu(hwnd: HWND, state: &PinState) {
         MENU_SAVE_AS,
         MenuEntry::item("图像另存为…", false, false),
     );
+    append_entry(
+        &mut store,
+        menu,
+        MENU_SEND_BOUND,
+        MenuEntry::item(
+            "发送到绑定设备",
+            !crate::lan_share::screenshot_send_available(),
+            false,
+        ),
+    );
     append_entry(&mut store, menu, 0, MenuEntry::separator());
     append_entry(
         &mut store,
@@ -3598,6 +3609,24 @@ unsafe fn show_menu(hwnd: HWND, state: &PinState) {
     );
     // DestroyMenu 会连带回收用 MF_POPUP 挂上的子菜单。
     DestroyMenu(menu);
+}
+
+/// 「发送到绑定设备」：先把贴图编码成临时 PNG，再交给互传发送。
+unsafe fn send_to_bound_device(state: &PinState) -> Result<(), String> {
+    let png = super::save::encode_png(
+        state.surface.pixels(),
+        state.surface.width as u32,
+        state.surface.height as u32,
+    )?;
+    let dir = std::env::temp_dir().join("lwt-pin-share");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败: {error}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("Pin_{stamp}.png"));
+    std::fs::write(&path, &png).map_err(|error| format!("写临时文件失败: {error}"))?;
+    crate::lan_share::send_screenshot_file_to_bound_device(&path.to_string_lossy())
 }
 
 /// 「图像另存为…」：系统保存对话框，默认按贴图名字模板生成文件名。
@@ -3687,6 +3716,12 @@ unsafe fn handle_menu(hwnd: HWND, state: &mut PinState, command: usize) {
         }
         MENU_COPY_IMAGE => copy_to_clipboard(state),
         MENU_SAVE_AS => save_as(hwnd, state),
+        MENU_SEND_BOUND => {
+            match send_to_bound_device(state) {
+                Ok(()) => show_hint(hwnd, state, "已发送到绑定设备"),
+                Err(error) => show_hint(hwnd, state, &format!("发送失败：{error}")),
+            }
+        }
         MENU_ANNOTATE => {
             if state.annotating {
                 exit_annotating(state);

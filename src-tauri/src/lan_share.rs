@@ -344,6 +344,8 @@ pub struct LanShareSnapshot {
     pub pending_pin: Option<PendingPinView>,
     /// 最近一次 PIN 结果：`ok` / `rejected` / `timeout` / `wrong`。
     pub last_pin_result: Option<String>,
+    /// 截图快捷互传方式：`off` / `auto` / `ask`。
+    pub screenshot_share_mode: String,
     pub error: Option<String>,
 }
 
@@ -372,6 +374,7 @@ impl Default for LanShareSnapshot {
             received_dir: String::new(),
             pending_pin: None,
             last_pin_result: None,
+            screenshot_share_mode: "off".to_owned(),
             error: None,
         }
     }
@@ -1410,6 +1413,8 @@ struct LanShareSettings {
     clipboard_sync: bool,
     #[serde(default)]
     pin: String,
+    #[serde(default, rename = "screenshotShareMode")]
+    screenshot_share_mode: String,
     #[serde(default)]
     notes: BTreeMap<String, String>,
 }
@@ -1741,6 +1746,11 @@ fn set_transfer_error(
     total: u64,
     error: &str,
 ) {
+    if direction == "send" {
+        if let Some(device_name) = take_screenshot_share_pending() {
+            crate::windows_notification::notify_screenshot_share_failed(&device_name, error);
+        }
+    }
     // 失败/取消时保留已传输进度，不要把进度清零。
     let (done, files_total, files_done) = transfer
         .lock()
@@ -1920,7 +1930,8 @@ fn receive_batch(
             .unwrap_or(&rel_raw)
             .to_owned();
 
-        let relative = match sanitize_rel_path(&rel_raw) {
+        // 仍校验相对路径合法性（非法路径直接拒收），落盘只用文件名。
+        let _relative = match sanitize_rel_path(&rel_raw) {
             Some(path) => path,
             None => {
                 let reject =
@@ -2753,6 +2764,9 @@ fn do_send_files(
         }
     }
     finish_transfer(transfer, done_total);
+    if let Some(device_name) = take_screenshot_share_pending() {
+        crate::windows_notification::notify_screenshot_share_success(&device_name);
+    }
     if !skipped.is_empty() {
         emit_event(serde_json::json!({ "kind": "skipped", "files": skipped }));
     }
@@ -2817,6 +2831,135 @@ pub fn set_pin(pin: String) -> Result<(), String> {
         slot.clone()
     };
     save_settings(&current.data_dir, &snapshot)
+}
+
+/// 设置截图快捷互传方式：`off` / `auto` / `ask`。
+pub fn set_screenshot_share_mode(mode: String) -> Result<(), String> {
+    let normalized = mode.trim().to_lowercase();
+    if !matches!(normalized.as_str(), "off" | "auto" | "ask") {
+        return Err("未知的截图互传方式".to_owned());
+    }
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    let snapshot = {
+        let mut slot = current.settings.lock().map_err(|_| "设置不可用")?;
+        slot.screenshot_share_mode = normalized;
+        slot.clone()
+    };
+    save_settings(&current.data_dir, &snapshot)
+}
+
+/// 截图联动发送的待定失败提示（设备名）；发送线程失败时用它发系统通知。
+static SCREENSHOT_SHARE_HINT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 贴图菜单用：当前是否满足「发送到绑定设备」的条件（运行中 + 已绑定 + 在线）。
+pub fn screenshot_send_available() -> bool {
+    let Ok(guard) = session().lock() else {
+        return false;
+    };
+    let Some(current) = guard.as_ref() else {
+        return false;
+    };
+    let bound = current.bound_device_id.lock().ok().and_then(|slot| slot.clone());
+    let Some(bound) = bound else {
+        return false;
+    };
+    current
+        .devices
+        .lock()
+        .map(|table| table.contains_key(&bound))
+        .unwrap_or(false)
+}
+
+fn mark_screenshot_share_pending(device_name: &str) {
+    if let Ok(mut slot) = SCREENSHOT_SHARE_HINT.lock() {
+        *slot = Some(device_name.to_owned());
+    }
+}
+
+fn take_screenshot_share_pending() -> Option<String> {
+    SCREENSHOT_SHARE_HINT.lock().ok().and_then(|mut slot| slot.take())
+}
+
+/// 截图保存成功后调用：按设置自动发送，或用系统通知询问是否发送。
+pub fn on_screenshot_saved(path: &str) {
+    let (mode, device_id, device_name) = {
+        let Ok(guard) = session().lock() else {
+            return;
+        };
+        let Some(current) = guard.as_ref() else {
+            return;
+        };
+        let mode = current
+            .settings
+            .lock()
+            .map(|value| value.screenshot_share_mode.clone())
+            .unwrap_or_default();
+        let mode = if mode.is_empty() { "off".to_owned() } else { mode };
+        if mode == "off" {
+            return;
+        }
+        let Some(device_id) = current.bound_device_id.lock().ok().and_then(|slot| slot.clone())
+        else {
+            return;
+        };
+        let device_name = current
+            .devices
+            .lock()
+            .ok()
+            .and_then(|table| table.get(&device_id).map(|device| device.name.clone()));
+        let Some(device_name) = device_name else {
+            return;
+        };
+        (mode, device_id, device_name)
+    };
+    if mode == "auto" {
+        mark_screenshot_share_pending(&device_name);
+        if let Err(error) = send_files(&device_id, &[path.to_owned()]) {
+            let _ = take_screenshot_share_pending();
+            crate::windows_notification::notify_screenshot_share_failed(&device_name, &error);
+        }
+    } else {
+        crate::screenshot_share_tip::show(&device_name, path);
+    }
+}
+
+/// 用当前绑定的在线设备发送一个文件（供贴图菜单复用）。
+pub fn send_file_to_bound_device(path: &str) -> Result<(), String> {
+    let device_id = bound_device_id()?;
+    send_files(&device_id, &[path.to_owned()])
+}
+
+/// 截图通知点击后用绑定设备发送，并登记失败提示。
+pub fn send_screenshot_file_to_bound_device(path: &str) -> Result<(), String> {
+    let device_id = bound_device_id()?;
+    let device_name = {
+        let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+        let current = guard.as_ref().ok_or("局域网互传未开启")?;
+        current
+            .devices
+            .lock()
+            .ok()
+            .and_then(|table| table.get(&device_id).map(|device| device.name.clone()))
+            .unwrap_or_else(|| "绑定设备".to_owned())
+    };
+    mark_screenshot_share_pending(&device_name);
+    let result = send_files(&device_id, &[path.to_owned()]);
+    if result.is_err() {
+        let _ = take_screenshot_share_pending();
+    }
+    result
+}
+
+fn bound_device_id() -> Result<String, String> {
+    let guard = session().lock().map_err(|_| "局域网互传状态不可用")?;
+    let current = guard.as_ref().ok_or("局域网互传未开启")?;
+    current
+        .bound_device_id
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .ok_or_else(|| "尚未绑定设备".to_owned())
 }
 
 /// 给在线设备设置备注（空字符串表示清除备注）。
@@ -3203,6 +3346,17 @@ pub fn snapshot() -> LanShareSnapshot {
             .lock()
             .ok()
             .and_then(|slot| slot.clone()),
+        screenshot_share_mode: current
+            .settings
+            .lock()
+            .map(|value| {
+                if value.screenshot_share_mode.is_empty() {
+                    "off".to_owned()
+                } else {
+                    value.screenshot_share_mode.clone()
+                }
+            })
+            .unwrap_or_else(|_| "off".to_owned()),
         error,
     }
 }
