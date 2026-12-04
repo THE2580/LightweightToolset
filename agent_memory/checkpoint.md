@@ -4,7 +4,7 @@
 
 # Current Focus（2026-12-03 晚）
 
-- v0.9.1 已发布：tag `v0.9.1`、提交 `659ec0a`；电脑端 `LightweightToolset_0.9.1_x64-setup.exe` + 手机端 `LanShare_Android_1.0.0.apk` 同一 Release。
+- v0.9.1 已发布（`659ec0a`）；截图联动改动已合入，正在发 v0.9.2。
 - 手机端自本版起为独立 App：包名 `com.the.lwt.lanshare`、版本号独立（1.x）、安装包名 `LanShare_Android_<版本>.apk`。
 - 本轮完成：状态信息三行、按钮布局（桌面一行四按钮/手机两行 2×2）、打开最近移到设置、应用图标 PNG 化修复 vivo 通知图标、通知恢复系统默认、按钮阴影裁剪修复。
 - 无进行中任务。

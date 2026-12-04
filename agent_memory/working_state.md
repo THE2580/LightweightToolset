@@ -1,6 +1,6 @@
 # 当前现场
 
-- 2026-12-03 晚：**v0.9.1 已发布并推送**（tag `v0.9.1`，最新提交 `659ec0a`）；同批发布手机端独立 App **LanShare 1.0.0**（`LanShare_Android_1.0.0.apk`，包名 `com.the.lwt.lanshare`）。
+- 2026-12-04：**截图 ↔ 互传联动已完成**（Ctrl+S 触发、贴图菜单发送、自动/询问浮窗、成功/失败通知、文案统一），本地提交若干；当前为发版前现场（v0.9.2 发布中）。
 - 开发版已按发版流程停止并清理（`%TEMP%\lwt-dev` 与开发版数据目录已删除）；用户手机装的是 1.0.0（`10CEAL024A000JR`）。正式版进程由用户管理，**不要动**。
 - 工作树只剩既有 `window_pinner.rs` 换行差异与 `.codex/`，不处理。
 
@@ -11,7 +11,7 @@
 
 # Git / Working Tree
 
-- 分支 `master`；最新提交 `659ec0a chore: release v0.9.1 and standalone Android 1.0.0`；tag `v0.9.1` 已推送；工作树仅剩 `window_pinner.rs` 与 `.codex/`。
+- 分支 `master`；此前最新发布 `v0.9.1`（`659ec0a`）；截图联动改动已提交（`036f120`、`691a5d2` 等）待随 v0.9.2 推送。
 
 # Active Files
 
