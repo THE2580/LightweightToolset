@@ -114,13 +114,40 @@ pub fn notify_screenshot_share_success(device_name: &str) {
 pub fn notify_screenshot_share_failed(device_name: &str, error: &str) {
     #[cfg(target_os = "windows")]
     {
+        let hint = friendly_share_error(error);
         let _ = notify_rust::Notification::new()
             .app_id(app_id())
             .summary("截图发送失败")
-            .body(&format!("发送到 {device_name} 失败：{error}"))
+            .body(&format!("发送到 {device_name} 失败：{hint}"))
             .auto_icon()
             .show();
     }
+}
+
+/// 把底层错误归类成一句人话，通知里不展示错误码与 IP 列表。
+fn friendly_share_error(error: &str) -> String {
+    if error.contains("截图未发送") {
+        return error.to_owned();
+    }
+    if error.contains("10060")
+        || error.contains("10051")
+        || error.contains("连接设备失败")
+        || error.contains("timed out")
+        || error.contains("超时")
+        || error.contains("连接")
+    {
+        return "设备无响应，请确认手机端互传已打开且在同一网络".to_owned();
+    }
+    if error.contains("拒收") || error.contains("PIN") {
+        return "对方未接受或 PIN 校验未通过".to_owned();
+    }
+    if error.contains("已有传输") {
+        return "已有传输进行中，请稍后重试".to_owned();
+    }
+    if error.contains("绑定") {
+        return "尚未绑定设备".to_owned();
+    }
+    "发送失败，请检查网络后重试".to_owned()
 }
 
 pub fn notify_timer_finished(name: &str) {

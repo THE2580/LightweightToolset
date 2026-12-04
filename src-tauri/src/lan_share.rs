@@ -2901,6 +2901,10 @@ pub fn on_screenshot_saved(path: &str) {
         }
         let Some(device_id) = current.bound_device_id.lock().ok().and_then(|slot| slot.clone())
         else {
+            crate::windows_notification::notify_screenshot_share_failed(
+                "绑定设备",
+                "尚未绑定设备，截图未发送",
+            );
             return;
         };
         let device_name = current
@@ -2909,6 +2913,10 @@ pub fn on_screenshot_saved(path: &str) {
             .ok()
             .and_then(|table| table.get(&device_id).map(|device| device.name.clone()));
         let Some(device_name) = device_name else {
+            crate::windows_notification::notify_screenshot_share_failed(
+                "绑定设备",
+                "绑定设备不在线，截图未发送",
+            );
             return;
         };
         (mode, device_id, device_name)

@@ -2615,6 +2615,30 @@ function formatDuration(ms: number): string {
 }
 
 /** 局域网互传 · 最简期：只展示扫描结果，传输能力后续接入。 */
+/// 把互传的后端错误归类成一句人话，Toast 里不展示错误码与 IP 列表。
+function friendlyLanShareError(text: string): string {
+  if (text.includes("10060") || text.includes("10051") || text.includes("连接设备失败")
+    || text.includes("timed out") || text.includes("超时") || text.includes("连接")) {
+    return "设备无响应，请确认手机端互传已打开且在同一网络";
+  }
+  if (text.includes("拒收") || text.includes("PIN")) {
+    return "对方未接受或 PIN 校验未通过";
+  }
+  if (text.includes("已有传输")) {
+    return "已有传输进行中，请稍后重试";
+  }
+  if (text.includes("离线")) {
+    return "设备已离线，请重新选择设备";
+  }
+  if (text.includes("保存文件失败") || text.includes("写入文件失败") || text.includes("磁盘")) {
+    return "保存文件失败，请检查磁盘空间";
+  }
+  if (text.includes("未开启")) {
+    return "局域网互传未开启";
+  }
+  return "传输失败，请稍后重试";
+}
+
 function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string) => void; tool: Tool }) {
   const [snapshot, setSnapshot] = useState<LanShareSnapshot | null>(null);
   const [lanDialog, setLanDialog] = useState<"history" | "settings" | null>(null);
@@ -2919,7 +2943,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
         setSendingKind(null);
       }
       if (payload.error) {
-        pushAppToast(`传输失败：${payload.error}`);
+        pushAppToast(`传输失败：${friendlyLanShareError(payload.error)}`);
         if (payload.direction === "send" && pendingRestoreRef.current) {
           const restore = pendingRestoreRef.current;
           pendingRestoreRef.current = null;
@@ -2968,7 +2992,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       setDraft("");
       pushAppToast(`已发送给 ${selected.name}`);
     } catch (error) {
-      pushAppToast(`发送失败：${String(error)}`);
+      pushAppToast(`发送失败：${friendlyLanShareError(String(error))}`);
     } finally {
       setSendingKind(null);
     }
@@ -3000,7 +3024,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       return;
     }
     if (pendingPaths.length === 0) {
-      pushAppToast("请先选择要发送的文件或文件夹");
+      pushAppToast("请先选择要发送的文件");
       return;
     }
     setSendingKind("files");
@@ -3018,7 +3042,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
       setPendingPaths([]);
     } catch (error) {
       setSendingKind(null);
-      pushAppToast(`发送文件失败：${String(error)}`);
+      pushAppToast(`发送文件失败：${friendlyLanShareError(String(error))}`);
     }
   };
 
@@ -3336,9 +3360,7 @@ function LanShareToolPage({ pushAppToast, tool }: { pushAppToast: (text: string)
                         ? `（第 ${Math.min(transfer.filesDone + 1, transfer.filesTotal)}/${transfer.filesTotal} 个）`
                         : ""
                     }`
-                  : transfer.error
-                    ? `上次传输失败：${transfer.error}`
-                    : `上次传输：${transfer.fileName}`}
+                  : `上次传输：${transfer.fileName}`}
               </div>
               <progress
                 max={Math.max(transfer.totalBytes, 1)}
