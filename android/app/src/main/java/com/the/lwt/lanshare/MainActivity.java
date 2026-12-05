@@ -263,10 +263,31 @@ public class MainActivity extends Activity {
         setupNotifications();
         startRunningService();
         handleShareIntent(getIntent());
-        if (getIntent() != null && getIntent().getBooleanExtra("open_latest", false)) {
+        boolean openedFromNotification = openFileFromIntent(getIntent());
+        if (!openedFromNotification
+                && getIntent() != null
+                && getIntent().getBooleanExtra("open_latest", false)) {
             getIntent().removeExtra("open_latest");
             openLatestFile();
         }
+    }
+
+    /** 点击接收通知进入时，对该次接收的文件弹「选择打开方式」；返回是否已处理。 */
+    private boolean openFileFromIntent(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        String path = intent.getStringExtra("open_file_path");
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        String name = intent.getStringExtra("open_file_name");
+        intent.removeExtra("open_file_path");
+        intent.removeExtra("open_file_name");
+        Uri uri = Uri.parse(path);
+        String fileName = name == null ? "" : name;
+        mainHandler.postDelayed(() -> openWithChooser(uri, fileName), 300);
+        return true;
     }
 
     @Override
@@ -274,7 +295,10 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShareIntent(intent);
-        if (intent != null && intent.getBooleanExtra("open_latest", false)) {
+        boolean openedFromNotification = openFileFromIntent(intent);
+        if (!openedFromNotification
+                && intent != null
+                && intent.getBooleanExtra("open_latest", false)) {
             intent.removeExtra("open_latest");
             openLatestFile();
         }
@@ -1357,7 +1381,6 @@ public class MainActivity extends Activity {
         openLatest.setText("打开最近收到的文件");
         openLatest.setAllCaps(false);
         openLatest.setOnClickListener(v -> openLatestFile());
-        container.addView(openLatest);
 
         Button battery = new Button(this);
         battery.setText("忽略电池优化");
@@ -1376,6 +1399,7 @@ public class MainActivity extends Activity {
         openDir.setAllCaps(false);
         openDir.setOnClickListener(v -> openReceivedDir());
         container.addView(openDir);
+        container.addView(openLatest);
 
         Button clean = new Button(this);
         clean.setText("清理临时文件");
@@ -2036,8 +2060,8 @@ public class MainActivity extends Activity {
         writeFileAck(out, "file_done", name, size, true, "");
         finishProgress("recv", name, size, done, true, null, startedAt);
         refreshUi();
-        notifyReceived("已接收 " + name + " · 来自 " + fromName);
-        if (published != null) {
+        notifyReceived("已接收 " + name + " · 来自 " + fromName, published, name);
+        if (foreground && published != null) {
             openWithChooser(published, name);
         }
     }
@@ -2117,8 +2141,9 @@ public class MainActivity extends Activity {
         }
         finishProgress("recv", files.length() + " 个文件", total, doneTotal, true, null, startedAt);
         refreshUi();
-        notifyReceived("已接收 " + files.length() + " 个文件 · 来自 " + fromName);
-        if (lastPublished != null) {
+        notifyReceived("已接收 " + files.length() + " 个文件 · 来自 " + fromName,
+                lastPublished, lastName);
+        if (foreground && lastPublished != null) {
             openWithChooser(lastPublished, lastName);
         }
     }
@@ -2198,12 +2223,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void notifyReceived(String summary) {
+    private void notifyReceived(String summary, Uri file, String name) {
         try {
             Intent intent = new Intent(this, MainActivity.class);
             intent.putExtra("open_latest", true);
+            if (file != null) {
+                intent.putExtra("open_file_path", file.toString());
+                intent.putExtra("open_file_name", name == null ? "" : name);
+            }
             intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
+            int requestCode = (int) (System.currentTimeMillis() % 100000);
+            PendingIntent pending = PendingIntent.getActivity(this, requestCode, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(this, CHANNEL_ID_HIGH)
                     .setSmallIcon(R.drawable.ic_notification)
