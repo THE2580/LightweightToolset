@@ -20,8 +20,8 @@ use windows_sys::Win32::UI::Input::Ime::{
     CFS_CANDIDATEPOS, CFS_POINT,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LSHIFT, VK_MENU, VK_RETURN,
-    VK_RSHIFT, VK_SHIFT, VK_Y, VK_Z,
+    GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LSHIFT,
+    VK_MENU, VK_RETURN, VK_RSHIFT, VK_SHIFT, VK_Y, VK_Z,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -107,6 +107,24 @@ pub struct OverlayOptions {
     pub cursor_guide_width: i32,
     /// UI 检测模式：本轮只实现「仅窗口」。
     pub ui_detection: UiDetection,
+    /// 跳过标注并自动保存的触发方式。
+    pub quick_save_mode: QuickSaveMode,
+}
+
+/// 「跳过标注并自动保存」触发方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickSaveMode {
+    Off,
+    Ctrl,
+}
+
+impl QuickSaveMode {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ctrl" => Self::Ctrl,
+            _ => Self::Off,
+        }
+    }
 }
 
 /// 截图时的智能预选：不检测 / 仅窗口 / 窗口和 UI（后者本轮按仅窗口处理）。
@@ -142,6 +160,7 @@ impl OverlayOptions {
             guides_width: 1,
             cursor_guide_width: 1,
             ui_detection: UiDetection::None,
+            quick_save_mode: QuickSaveMode::Off,
         }
     }
 }
@@ -201,6 +220,8 @@ struct OverlayState {
     selection: Option<Selection>,
     /// UI 检测模式。
     ui_detection: UiDetection,
+    /// 跳过标注并自动保存的触发方式。
+    quick_save_mode: QuickSaveMode,
     /// 选区阶段的预选矩形（全屏或光标下窗口）：单击即确认。
     preselect: Option<Selection>,
     /// 本次按下的起点，用于区分「单击确认」与「拖拽自定义」。
@@ -246,33 +267,16 @@ struct OverlayState {
     last_frame: Option<(i32, i32, i32, i32)>,
     painted_once: bool,
     result: Option<Selection>,
+    /// 打开覆盖层前的原前台窗口；退出时还回去，避免焦点落到别处。
+    previous_foreground: HWND,
 }
 
 impl Drop for OverlayState {
     fn drop(&mut self) {
         unsafe {
-            for handle in [self.font as HGDIOBJ] {
-                if !handle.is_null() {
-                    DeleteObject(handle);
-                }
-            }
-            for handle in [
-                self.pen as HGDIOBJ,
-                self.grid_pen as HGDIOBJ,
-                self.guide_pen as HGDIOBJ,
-                self.cursor_guide_pen as HGDIOBJ,
-                self.cross_pen as HGDIOBJ,
-                self.white_pen as HGDIOBJ,
-            ] {
-                if !handle.is_null() {
-                    DeleteObject(handle);
-                }
-            }
-            if !self.panel_brush.is_null() {
-                DeleteObject(self.panel_brush);
-            }
-            if !self.label_brush.is_null() {
-                DeleteObject(self.label_brush);
+            // 关闭后把焦点还给原来的窗口；失败时交给系统默认行为。
+            if !self.previous_foreground.is_null() {
+                let _ = SetForegroundWindow(self.previous_foreground);
             }
         }
     }
@@ -631,6 +635,39 @@ unsafe fn save_current(state: &OverlayState, dir: &std::path::Path) -> Result<Pa
         .ok_or_else(|| "合成失败".to_owned())?;
     let png = save::encode_png(&top_down, selection.width as u32, selection.height as u32)?;
     save::write_png_to(dir, &png, &state.file_template)
+}
+
+/// 保存任务：UI 线程只做合成，PNG 编码/写盘/互传联动交给后台线程，避免拖慢覆盖层退出。
+struct SaveJob {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    dir: PathBuf,
+    template: String,
+}
+
+unsafe fn prepare_save_job(state: &OverlayState, dir: &std::path::Path) -> Result<SaveJob, String> {
+    let selection = state.selection.ok_or_else(|| "没有选区".to_owned())?;
+    let (top_down, _) = compose(&state.original, selection, &state.doc.items)
+        .ok_or_else(|| "合成失败".to_owned())?;
+    Ok(SaveJob {
+        pixels: top_down,
+        width: selection.width as u32,
+        height: selection.height as u32,
+        dir: dir.to_path_buf(),
+        template: state.file_template.clone(),
+    })
+}
+
+fn spawn_save_job(job: SaveJob) {
+    std::thread::spawn(move || {
+        let Ok(png) = save::encode_png(&job.pixels, job.width, job.height) else {
+            return;
+        };
+        if let Ok(path) = save::write_png_to(&job.dir, &png, &job.template) {
+            crate::lan_share::on_screenshot_saved(&path.to_string_lossy());
+        }
+    });
 }
 
 /// 把选区与标注合成为两张 BGRA（自上而下 / 自下而上）。
@@ -1924,13 +1961,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     .with(|cell| cell.borrow().as_ref().map(|state| state.manual_dir.clone()))
                     .unwrap_or_default();
                 if let Some(dir) = pick_folder(hwnd, &initial) {
+                    let mut save_job: Option<SaveJob> = None;
                     let finished = STATE.with(|cell| {
                         let mut guard = cell.borrow_mut();
                         if let Some(state) = guard.as_mut() {
                             if let Some(selection) = state.selection {
-                                if save_current(state, &dir).is_ok() {
+                                if let Ok(job) = prepare_save_job(state, &dir) {
                                     state.result = Some(selection);
                                     state.saved = true;
+                                    save_job = Some(job);
                                     return true;
                                 }
                             }
@@ -1938,6 +1977,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         false
                     });
                     if finished {
+                        if let Some(job) = save_job {
+                            spawn_save_job(job);
+                        }
                         DestroyWindow(hwnd);
                         return 0;
                     }
@@ -1953,34 +1995,64 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONUP => {
             let mut repaint = false;
+            let mut save_job: Option<SaveJob> = None;
+            // 按住 Ctrl 拖选/点击预选：跳过标注，直接按「快捷保存」保存并退出。
+            let ctrl_pressed = GetKeyState(VK_CONTROL as i32) < 0;
             STATE.with(|cell| {
                 if let Some(state) = cell.borrow_mut().as_mut() {
+                    let ctrl_save =
+                        ctrl_pressed && state.quick_save_mode == QuickSaveMode::Ctrl;
                     match state.phase {
                         Phase::Selecting => {
                             if state.dragging {
                                 state.current = Some((cx, cy));
                                 if let Some((x, y, w, h)) = state.current_rect() {
                                     if w >= 2 && h >= 2 {
-                                        state.selection = Some(Selection {
+                                        let selection = Selection {
                                             x,
                                             y,
                                             width: w,
                                             height: h,
-                                        });
-                                        state.phase = Phase::Annotating;
-                                        repaint = true;
+                                        };
+                                        state.selection = Some(selection);
+                                        if ctrl_save {
+                                            let dir = state.quick_dir.clone();
+                                            if let Ok(job) = prepare_save_job(state, &dir) {
+                                                state.result = Some(selection);
+                                                state.saved = true;
+                                                save_job = Some(job);
+                                            } else {
+                                                state.phase = Phase::Annotating;
+                                                repaint = true;
+                                            }
+                                        } else {
+                                            state.phase = Phase::Annotating;
+                                            repaint = true;
+                                        }
                                     }
                                 }
                             } else if let (Some((px, py)), Some(preselect)) = (state.press, state.preselect) {
-                                // 单击预选区域：直接采用预选（全屏或光标下窗口）进入标注。
+                                // 单击预选区域：直接采用预选（全屏或光标下窗口）。
                                 let inside = px >= preselect.x
                                     && px < preselect.x + preselect.width
                                     && py >= preselect.y
                                     && py < preselect.y + preselect.height;
                                 if inside {
                                     state.selection = Some(preselect);
-                                    state.phase = Phase::Annotating;
-                                    repaint = true;
+                                    if ctrl_save {
+                                        let dir = state.quick_dir.clone();
+                                        if let Ok(job) = prepare_save_job(state, &dir) {
+                                            state.result = Some(preselect);
+                                            state.saved = true;
+                                            save_job = Some(job);
+                                        } else {
+                                            state.phase = Phase::Annotating;
+                                            repaint = true;
+                                        }
+                                    } else {
+                                        state.phase = Phase::Annotating;
+                                        repaint = true;
+                                    }
                                 }
                             }
                             if repaint {
@@ -2010,6 +2082,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
             });
+            if let Some(job) = save_job {
+                spawn_save_job(job);
+                DestroyWindow(hwnd);
+                return 0;
+            }
             if repaint {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
@@ -2089,18 +2166,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_KEYDOWN => {
             let key = wp as u16;
             if GetKeyState(VK_CONTROL as i32) < 0 && key == 0x53 {
+                let mut save_job: Option<SaveJob> = None;
                 let finished = STATE.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     if let Some(state) = guard.as_mut() {
                         if state.phase == Phase::Annotating {
                             if let Some(selection) = state.selection {
                                 let dir = state.quick_dir.clone();
-                                if let Ok(path) = save_current(state, &dir) {
+                                if let Ok(job) = prepare_save_job(state, &dir) {
                                     state.result = Some(selection);
                                     state.saved = true;
-                                    crate::lan_share::on_screenshot_saved(
-                                        &path.to_string_lossy(),
-                                    );
+                                    save_job = Some(job);
                                     return true;
                                 }
                             }
@@ -2109,6 +2185,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     false
                 });
                 if finished {
+                    if let Some(job) = save_job {
+                        spawn_save_job(job);
+                    }
                     DestroyWindow(hwnd);
                     return 0;
                 }
@@ -2619,6 +2698,8 @@ pub fn select(width: i32, height: i32, options: OverlayOptions) -> Option<Overla
             // 放大镜的 C/Shift 快捷键就失效了。
             let ime_context = ImmAssociateContext(hwnd, std::ptr::null_mut());
             OVERLAY_HWND.store(hwnd as isize, Ordering::SeqCst);
+            // 覆盖层还没激活，此时的前台窗口就是用户原来的窗口。
+            let previous_foreground = GetForegroundWindow();
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(OverlayState {
                     width,
@@ -2644,6 +2725,7 @@ pub fn select(width: i32, height: i32, options: OverlayOptions) -> Option<Overla
                     phase: Phase::Selecting,
                     selection: None,
                     ui_detection: options.ui_detection,
+                    quick_save_mode: options.quick_save_mode,
                     // 进入截图即预选全屏；开启「仅窗口」后由鼠标移动切换成窗口。
                     preselect: Some(Selection {
                         x: 0,
@@ -2679,6 +2761,7 @@ pub fn select(width: i32, height: i32, options: OverlayOptions) -> Option<Overla
                     last_frame: None,
                     painted_once: false,
                     result: None,
+                    previous_foreground,
                 });
             });
 

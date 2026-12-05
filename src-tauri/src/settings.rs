@@ -91,6 +91,9 @@ pub struct AppSettings {
     /// 辅助线显示模式：`always` / `alt` / `off`。
     #[serde(default = "default_screenshot_guides_mode")]
     pub screenshot_guides_mode: String,
+    /// 跳过标注并自动保存：`off` / `ctrl`（按住 Ctrl 拖选或点击预选即保存并退出）。
+    #[serde(default = "default_screenshot_quick_save_mode")]
+    pub screenshot_quick_save_mode: String,
     /// 蓝色辅助线颜色（屏幕中心十字 + 选区系）。
     #[serde(default = "default_screenshot_guides_color")]
     pub screenshot_guides_color: String,
@@ -158,6 +161,10 @@ fn default_screenshot_guide_width() -> u8 {
     1
 }
 
+fn default_screenshot_quick_save_mode() -> String {
+    "off".to_owned()
+}
+
 fn default_screenshot_guides_mode() -> String {
     "alt".to_owned()
 }
@@ -220,6 +227,7 @@ impl Default for AppSettings {
             screenshot_magnifier_grid: default_screenshot_grid(),
             screenshot_magnifier_grid_color: default_screenshot_grid_color(),
             screenshot_guides_mode: default_screenshot_guides_mode(),
+            screenshot_quick_save_mode: default_screenshot_quick_save_mode(),
             screenshot_guides_color: default_screenshot_guides_color(),
             screenshot_cursor_guide_color: default_screenshot_cursor_guide_color(),
             screenshot_guides_width: default_screenshot_guide_width(),

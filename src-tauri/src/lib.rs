@@ -137,6 +137,8 @@ struct SettingsPatch {
     screenshot_pin_history: Option<u8>,
     screenshot_pin_auto_copy_text: Option<bool>,
     screenshot_ui_detection: Option<String>,
+    #[serde(default)]
+    screenshot_quick_save_mode: Option<String>,
 }
 
 fn cold_start_ms(state: &AppState) -> Result<u128, String> {
@@ -1513,6 +1515,11 @@ fn update_app_settings(
         // 本轮只实现「仅窗口」；`window_ui` 先落库，运行时按「仅窗口」处理。
         if matches!(detection.as_str(), "none" | "window" | "window_ui") {
             settings.screenshot_ui_detection = detection;
+        }
+    }
+    if let Some(mode) = patch.screenshot_quick_save_mode {
+        if matches!(mode.as_str(), "off" | "ctrl") {
+            settings.screenshot_quick_save_mode = mode;
         }
     }
     if let Some(window_title) = patch.window_title {

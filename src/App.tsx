@@ -414,6 +414,8 @@ type AppSettings = {
   screenshotPinAutoCopyText: boolean;
   /** 截图 UI 检测：none / window / window_ui（后者本轮未实现）。 */
   screenshotUiDetection: UiDetectionMode;
+  /** 跳过标注并自动保存：off / ctrl。 */
+  screenshotQuickSaveMode: string;
 };
 
 type SettingsPatch = Partial<Omit<AppSettings, "tools" | "autoStart">>;
@@ -4342,6 +4344,24 @@ function ScreenshotToolPage({ appHotkeys, settings, setSnapshot, tool, tools, up
                 ]}
                 value={uiDetection}
               />
+            </div>
+            <div className="settings-row">
+              <div>
+                <h2>跳过标注并自动保存</h2>
+                <p>按住 Ctrl 拖选或点击预选区，直接保存并退出（与快捷保存一致，会触发互传联动）</p>
+              </div>
+              <div className="screenshot-color-row">
+                <button
+                  aria-pressed={settings?.screenshotQuickSaveMode === "ctrl"}
+                  className={`switch ${settings?.screenshotQuickSaveMode === "ctrl" ? "on" : ""}`}
+                  onClick={() => void updateSettings({
+                    screenshotQuickSaveMode: settings?.screenshotQuickSaveMode === "ctrl" ? "off" : "ctrl",
+                  })}
+                  type="button"
+                >
+                  <span />
+                </button>
+              </div>
             </div>
           </div>
         ) : null}

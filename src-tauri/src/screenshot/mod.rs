@@ -147,6 +147,7 @@ fn capture_config(
         guides_width: settings.screenshot_guides_width.clamp(1, 5) as i32,
         cursor_guide_width: settings.screenshot_cursor_guide_width.clamp(1, 5) as i32,
         ui_detection: overlay::UiDetection::parse(&settings.screenshot_ui_detection),
+        quick_save_mode: overlay::QuickSaveMode::parse(&settings.screenshot_quick_save_mode),
     };
     let pin_options = pin::PinOptions {
         shadow: settings.screenshot_pin_shadow,
