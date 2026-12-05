@@ -1,26 +1,27 @@
 # Goal
 
-局域网互传（Windows ↔ 安卓独立 App LanShare）已发布桌面端 v0.9.2（含截图快捷互传联动）；当前处于维护阶段。
+局域网互传（Windows ↔ 安卓独立 App LanShare）+ 截图联动：桌面端 v0.9.3、手机端 1.0.1 已发布；当前处于维护阶段。
 
-# Current Focus（2026-12-04 晚）
+# Current Focus（2026-12-05）
 
-- v0.9.2 已发布：tag `v0.9.2`、提交 `e3f7053`；资产 `LightweightToolset_0.9.2_x64-setup.exe`。
-- 本轮完成：截图快捷互传（Ctrl+S 触发、自动/无焦点浮窗询问、贴图右键发送与置灰）、成功/失败通知、失败提示文案统一人话、互传页面错误行删除。
+- v0.9.3 已发布：tag `v0.9.3`、提交 `26d92f6`；资产 `LightweightToolset_0.9.3_x64-setup.exe` + `LanShare_Android_1.0.1.apk`。
+- 本轮完成：截图 Ctrl 快速保存（设置开关控制）、保存异步化、退出恢复原焦点；手机端前后台接收打开策略、设置按钮顺序。
+- 已决定不处理：全屏独占游戏截图后最小化（外部 API 无法可靠恢复）。
 - 开发环境已关闭并清理。
 - 无进行中任务。
 
 # Remaining
 
-- 屏幕扫码（占位，需求未定义）。
-- 设备性能指标检测（占位，需求未定义）。
-- 传输 / PIN 文案打磨（低优先级，本轮已做一部分）。
+- 截图扩展：扫码（口径已定，未实现）。
+- 设备性能指标检测（口径讨论中，未实现）。
+- 传输 / PIN 文案打磨（低优先级）。
 - 手机端中断与错误提示打磨。
 - 停用工具后是否中止传输（待用户决定）。
 - 核心迁移到前台服务（专项，暂缓）。
 
 # Verification
 
-- `npm run build`、`cargo check`、`cargo test --lib -- --test-threads=1`、`npm run tauri build` 均通过；发布包 SHA-256 记录在 `context.md` 发布索引。
+- `npm run build`、`cargo check`、`cargo test --lib -- --test-threads=1`、`npm run tauri build`、Android release 构建均通过；发布包 SHA-256 记录在 `context.md` 发布索引。
 
 # Resume Here
 

@@ -8,6 +8,8 @@
 
 - **USB 网络共享 / 网卡变化必须动态重新枚举（2026-12-02 已验证）**：Windows 端发现线程启动时只按当时本地 IPv4 建发送 socket / join 组播，USB 共享后新网卡（vivo 实测 `10.17.133.x`，不是 192.168.42.x）不在列表里 → 必须重启工具才扫得到。修法：`discovery_loop` 每轮 `local_ipv4_addresses()` 对比，变化就重建 `send_sockets` 并对新地址 `join_multicast_v4`。手机端配合：收到 announce 向来源单播回应、心跳对已知设备单播，覆盖 USB/热点下组播到不了对端网卡的情况。
 
+- **全屏独占游戏截图后最小化，外部无法可靠拉回前台（2026-12-05 实测）**：原神全屏模式下截图（覆盖层抢焦点），退出后游戏停在任务栏；`ShowWindow(SW_RESTORE)`、`SetForegroundWindow`、`SwitchToThisWindow`、`AttachThreadInput` 加延迟重试全部无效——游戏自身拒绝被外部激活。唯一根治是覆盖层不抢焦点（`WS_EX_NOACTIVATE`），但会失去键盘操作（Esc/Ctrl+S/标注快捷键），用户决定不处理。结论：不要在这条路上继续加 API 尝试。
+
 - **Win32 `COLORREF` 是 0x00BBGGRR（BGR 顺序），不是 RGB（2026-12-04 踩过）**：截图询问浮窗里按 `#5B8EF7` 写成 `COLORREF(0x005B8EF7)`，渲染出来是橙色；正确写法 `0x00F78E5B`。任何 `CreateSolidBrush/CreatePen/SetTextColor` 的颜色都要按 BGR 拼。
 
 - **Windows 通知点击/按钮回调收不到（2026-12-04 实测）**：`notify-rust` 的 `wait_for_action` 在点击通知主体或按钮时只返回 `__closed`（Dismissed），也没有唤起应用——原因是应用未注册 COM 激活器（`INotificationActivationCallback`），Windows 不把 toast 激活路由给进程。结论：需要“点击即执行”的场景不要依赖系统通知，改用应用内**无焦点浮窗**（`WS_EX_NOACTIVATE | WS_EX_LAYERED` + `SetLayeredWindowAttributes` 淡入淡出，点击卡片直接执行）。
